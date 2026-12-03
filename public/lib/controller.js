@@ -1,7 +1,7 @@
 import { createPlan, hasAmbientTail } from './catalog.js';
-import { planLocal, normalizePlan, validatePlan, normalizePreferences, applyPreferences, SCENE_TYPES } from './planner.js';
+import { planLocal, normalizePlan, validatePlan, normalizePreferences, applyPreferences, SCENE_TYPES, allowsAIInterpretation } from './planner.js';
 import { PALETTE_FAMILIES, selectPalette, colorGroup, isPaletteAllowed, isSemanticMixedPalette, paletteSettings, resolvePaletteFamily } from './palettes.js';
-import { DEFAULT_BASE_LIGHT, BASE_LIGHT_COLORS, normalizeBaseLight, parseLampControl } from './lamp-controls.js';
+import { DEFAULT_BASE_LIGHT, BASE_LIGHT_COLORS, normalizeBaseLight, parseLampControl, validateLampControl } from './lamp-controls.js';
 
 /** Coordinates one request and one rendering timeline. No transcript is persisted. */
 export class SessionController {
@@ -90,31 +90,35 @@ export class SessionController {
       if (correction.priority && correction.plan.responseType === 'repair') this.preferences = normalizePreferences(correction.preferences);
       this.controlLamp(control, { text }); return true;
     }
+    const baseContext = { baseLight:{ ...this.baseLight }, lightOn:this.lightOn };
     this.cancel();
     this.lightOn = true;
     const token = this.sequence;
     this.lastText = text;
     this.fallback = null;
     this.phase = 'received';
-    const context = { preferences: this.preferences, currentPlan: this.plan,
+    const context = { ...baseContext, preferences: normalizePreferences(this.preferences), currentPlan: this.plan,
       stableState: this.stableState, history: this.history.slice(-10) };
     const local = planLocal(text, context);
-    this.preferences = normalizePreferences(local.preferences);
+    const interpretIntent = this.mode === 'ai' && allowsAIInterpretation(local);
+    // A tentative local repair may describe motion feedback. Wait for the AI
+    // intent before committing it: dimming the basic lamp must not slow scenes.
+    if (!interpretIntent) this.preferences = normalizePreferences(local.preferences);
     if (!retry) this.history = [...this.history, { role: 'user', content: text }].slice(-10);
     // A receipt belongs to the same exchange: keep the listening/current
     // field's colors while it gathers and splits into the pending light.
     const bridgePalette = fromVoice ? { paletteFamily:'sea_glass', paletteVariant:'balanced', colorCount:3 }
       : this.plan.responseType === 'idle' ? {} : paletteSettings(this.plan);
     const receipt = createPlan('acknowledge', { ...bridgePalette, seed: local.plan.seed });
-    // Boundaries and corrections should start changing light immediately.
-    const immediate = local.priority && ['withdraw', 'repair'].includes(local.plan.responseType);
+    // Boundaries stay immediate; natural adjustment intent can be interpreted by AI.
+    const immediate = local.priority && ['withdraw', 'repair'].includes(local.plan.responseType) && !interpretIntent;
     if (immediate) {
       this.source = this.mode === 'demo' ? 'demo' : 'local_rule';
       this.respond(local.plan);
       return true;
     }
     this.display(receipt);
-    if (this.mode === 'demo' || local.priority) {
+    if (this.mode === 'demo' || !interpretIntent) {
       this.source = this.mode === 'demo' ? 'demo' : 'local_rule';
       this.pending = { plan: local.plan };
       this.emit();
@@ -127,14 +131,21 @@ export class SessionController {
     try {
       const result = await this.requestPlan({ text, history: context.history, context, mode: 'ai' }, abort.signal);
       if (token !== this.sequence || abort.signal.aborted) return false;
-      const invalid = !validatePlan(result.plan);
-      this.preferences = normalizePreferences(result.preferences || this.preferences);
+      const hasControl = result.lampControl != null;
+      const invalid = hasControl
+        ? result.source !== 'ai' || result.mode === 'demo' || Boolean(result.retryable) || !validateLampControl(result.lampControl)
+        : !validatePlan(result.plan);
+      this.preferences = normalizePreferences(hasControl && !invalid
+        ? context.preferences : invalid ? local.preferences : result.preferences || local.preferences);
       const plan = invalid ? local.plan : normalizePlan(result.plan);
       this.source = invalid ? 'demo' : (result.source || result.mode || 'ai');
-      this.pending = { plan, error: invalid || Boolean(result.retryable), reason: invalid ? 'invalid_output' : result.reason };
+      this.pending = hasControl && !invalid
+        ? { lampControl:structuredClone(result.lampControl), source:'ai' }
+        : { plan, error: invalid || Boolean(result.retryable), reason: invalid ? 'invalid_output' : result.reason };
       if (result.mode === 'demo' || invalid) this.fallback = { reason: this.pending.reason || 'unavailable', retryable: true };
     } catch (error) {
       if (token !== this.sequence || abort.signal.aborted) return false;
+      this.preferences = normalizePreferences(local.preferences);
       this.pending = { plan: local.plan, error: true, reason: 'unavailable' };
       this.source = 'demo';
       this.fallback = { reason: 'unavailable', retryable: true };
@@ -148,10 +159,10 @@ export class SessionController {
     }
     return true;
   }
-  controlLamp(control, { text = '' } = {}) {
+  controlLamp(control, { text = '', source } = {}) {
     this.cancel();
     this.fallback = null;
-    this.source = this.mode === 'demo' ? 'demo' : 'local_rule';
+    this.source = source || (this.mode === 'demo' ? 'demo' : 'local_rule');
     if (text) {
       this.lastText = text;
       this.history = [...this.history, { role: 'user', content: text }].slice(-10);
@@ -192,6 +203,12 @@ export class SessionController {
     if (!this.pending) return;
     const result = this.pending;
     this.pending = null;
+    if (result.lampControl) {
+      // AI identifies the operation; the same bounded local executor owns the
+      // basic lamp settings. Its placeholder scene is never displayed.
+      this.controlLamp(result.lampControl, { source:result.source });
+      return;
+    }
     if (result.error) {
       this.afterError = result.plan;
       this.phase = 'error';

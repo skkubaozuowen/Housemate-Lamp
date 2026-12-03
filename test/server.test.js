@@ -131,20 +131,20 @@ test('AI suggestions retain catalog shape, closure and finite gesture timing', a
   assert.ok(result.plan.durationMs <= SCENE_PARAMETER_LIMITS.setback.durationMs[1]);
 });
 
-test('HTTP color corrections supersede locks and compose bans, target hue and motion without AI', async t => {
+test('HTTP visual feedback retains bans and motion after AI distinguishes it from a basic-lamp operation', async t => {
   let upstreamCalls=0;
-  const {post}=await fixture(t,{keyProvider:async()=>'test-key',fetchImpl:async()=>{upstreamCalls++; throw new Error('Color commands must stay local');}});
+  const {post}=await fixture(t,{keyProvider:async()=>'test-key',fetchImpl:async()=>{upstreamCalls++; return completed({...createPlan('clarify'),intent:'respond',lampControl:null});}});
   const currentPlan=createPlan('rest',{paletteFamily:'mist_blue',paletteVariant:'balanced',colorCount:3,seed:12,loop:true,nextState:'accompany'});
   const preferences={lockedPalette:{paletteFamily:'mist_blue',paletteVariant:'balanced',colorCount:3}};
   const rejected=await (await post({text:'不要这个颜色',mode:'ai',context:{currentPlan,preferences,stableState:'accompany'}})).json();
-  assert.equal(rejected.source,'local_rule'); assert.equal(rejected.plan.responseType,'repair');
+  assert.equal(rejected.source,'ai'); assert.equal(rejected.plan.responseType,'repair');
   assert.equal(rejected.preferences.lockedPalette,null);
   assert.notDeepEqual(selectPalette(rejected.plan,rejected.preferences),selectPalette(currentPlan,preferences));
   const pink=await (await post({text:'不要蓝色改成粉色，慢一点',mode:'ai',context:{currentPlan,preferences,stableState:'accompany'}})).json();
   assert.deepEqual(pink.preferences.avoidedColors,['blue']);
   assert.ok(pink.preferences.speedScale<1);
   assert.ok(selectPalette(pink.plan,pink.preferences).every(color=>colorGroup(color)==='pink'));
-  assert.ok(validatePlan(pink.plan)); assert.equal(upstreamCalls,0);
+  assert.ok(validatePlan(pink.plan)); assert.equal(upstreamCalls,2);
 });
 
 test('AI emotional themes replace temporary colors even when model history suggests keeping the old hue', async t => {

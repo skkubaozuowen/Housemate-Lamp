@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SessionController } from '../public/lib/controller.js';
 import { createPlan } from '../public/lib/catalog.js';
-import { createScenePlan } from '../public/lib/planner.js';
+import { createScenePlan, planLocal } from '../public/lib/planner.js';
 import { BASE_LIGHT_COLORS } from '../public/lib/lamp-controls.js';
 import { renderFrame } from '../public/lib/renderer.js';
 import { DinoVoice } from '../public/lib/dino-voice.js';
@@ -40,6 +40,105 @@ test('basic commands change a static resting lamp without calling AI or locking 
   assert.equal(c.preferences.lockedPalette, null);
   assert.equal(c.source, 'local_rule');
   assert.deepEqual([...r.frame().slice(0,3)], BASE_LIGHT_COLORS.warm_white.map(channel => Math.round(channel * .5)));
+});
+
+test('AI lamp intent executes the baseline operation after receipt instead of its placeholder scene', async () => {
+  const requests=[];
+  const commands=[{color:'warm_white'},{color:'yellow'},{brightnessDelta:-.1}];
+  const {controller:c,renderer:r}=session(async body=>{
+    requests.push(structuredClone(body));
+    return {plan:createPlan('clarify'),lampControl:commands.shift(),source:'ai',mode:'ai'};
+  });
+  c.setMode('ai'); c.controlLamp({brightness:.5});
+  for(const [text,color,brightness] of [
+    ['灯光暖色一点','warm_white',.5], ['换黄色','yellow',.5], ['这灯有些刺眼，柔和一些','yellow',.4]
+  ]) {
+    await c.submit(text,{fromVoice:true});
+    assert.equal(c.plan.responseType,'acknowledge');
+    r.finish();
+    assert.equal(c.plan.responseType,'idle',text);
+    assert.deepEqual(c.baseLight,{color,brightness},text);
+    assert.equal(c.source,'ai');
+    assert.equal(c.fallback,null);
+  }
+  assert.equal(requests.length,3);
+  assert.deepEqual(requests[0].context.baseLight,{color:'white',brightness:.5});
+  assert.deepEqual(requests[1].context.baseLight,{color:'warm_white',brightness:.5});
+  assert.deepEqual(requests[2].context.baseLight,{color:'yellow',brightness:.5});
+  assert.equal(requests[2].history.length,2,'Applied commands are not appended twice.');
+  assert.equal(c.preferences.lockedPalette,null);
+  const scene=createScenePlan('setback','default',{seed:42}); c.respond(scene);
+  assert.deepEqual(renderFrame(c.plan,3000,r.rendering),renderFrame(scene,3000));
+  r.finish();
+  assert.deepEqual(c.baseLight,{color:'yellow',brightness:.4});
+});
+
+test('an AI control arriving during processing uses the same closure and wake lifecycle',async()=>{
+  let done;
+  const {controller:c,renderer:r}=session(()=>new Promise(resolve=>{done=resolve;}));
+  c.setMode('ai'); c.controlLamp({color:'pink',brightness:.4});
+  const pending=c.submit('先让这盏灯歇一会儿吧'); r.finish();
+  assert.equal(c.phase,'processing');
+  done({plan:createPlan('idle'),lampControl:{power:'off'},source:'ai',mode:'ai'}); await pending;
+  assert.equal(c.plan.responseType,'farewell');
+  r.finish();
+  assert.equal(c.lightOn,false);
+  assert.ok(r.frame().every(channel=>channel===0));
+  c.wake({greet:false});
+  assert.equal(c.lightOn,true);
+  assert.deepEqual(c.baseLight,{color:'pink',brightness:.4});
+});
+
+test('AI basic dimming does not commit a tentative local motion repair before or after interpretation',async()=>{
+  let done;
+  const {controller:c,renderer:r}=session(()=>new Promise(resolve=>{done=resolve;}));
+  c.setMode('ai');
+  const before=structuredClone(c.preferences);
+  const text='灯光太激烈了，柔和一些';
+  const local=planLocal(text,{preferences:before});
+  assert.equal(local.plan.responseType,'repair');
+  assert.notEqual(local.preferences.speedScale,before.speedScale);
+  const pending=c.submit(text);
+  assert.deepEqual(c.preferences,before,'A tentative repair cannot change the receipt or later scene.');
+  r.finish();
+  done({plan:createPlan('idle'),lampControl:{brightnessDelta:-.1},preferences:local.preferences,source:'ai',mode:'ai'});
+  await pending;
+  assert.deepEqual(c.preferences,before,'Even legacy server preferences cannot leak through a basic action.');
+  assert.deepEqual(c.baseLight,{color:'white',brightness:.9});
+  const scene=createScenePlan('setback','default',{seed:42});
+  c.respond(scene);
+  assert.deepEqual(renderFrame(c.plan,3000,r.rendering),renderFrame(scene,3000));
+});
+
+test('late AI controls cannot overwrite a newer direct setting or an explicit goodbye',async()=>{
+  for(const replacement of [{color:'blue'},{power:'off'}]) {
+    let done,signal;
+    const {controller:c,renderer:r}=session((_,requestSignal)=>{signal=requestSignal;return new Promise(resolve=>{done=resolve;});});
+    c.setMode('ai');
+    const pending=c.submit('我想换一种温暖些的灯光'); r.finish();
+    c.controlLamp(replacement);
+    done({plan:createPlan('idle'),lampControl:{color:'yellow'},source:'ai',mode:'ai'}); await pending;
+    assert.equal(signal.aborted,true);
+    if(replacement.power==='off') { assert.equal(c.plan.responseType,'farewell'); r.finish(); assert.equal(c.lightOn,false); }
+    else assert.equal(c.baseLight.color,'blue');
+  }
+});
+
+test('invalid or fallback AI actions never operate the baseline',async()=>{
+  for(const result of [
+    {lampControl:{color:'arbitrary_rgb'}}, {lampControl:{brightness:12}},
+    {lampControl:{power:'off',unexpected:true}}, {lampControl:{}},
+    {lampControl:{power:'off'},source:'demo',mode:'demo'},
+    {lampControl:{power:'off'},retryable:true}
+  ]) {
+    const {controller:c,renderer:r}=session(async()=>({plan:createPlan('clarify'),source:'ai',mode:'ai',...result}));
+    c.setMode('ai'); c.controlLamp({color:'pink',brightness:.4});
+    await c.submit('我想要柔和一点的灯光'); r.finish();
+    assert.equal(c.plan.responseType,'error');
+    assert.equal(c.lightOn,true);
+    assert.deepEqual(c.baseLight,{color:'pink',brightness:.4});
+    assert.equal(c.fallback.reason,'invalid_output');
+  }
 });
 
 test('restoring a saved idle light restores its exact color and brightness after later basic changes', () => {

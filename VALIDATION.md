@@ -1,5 +1,15 @@
 # Prototype validation
 
+## AI intent for natural basic-lamp requests · 2026-12-03 · v3.14.0
+
+Complete suite: **426 passed, 0 failed**. `git diff --check` and JavaScript syntax checks passed.
+
+- Added a server/model intent envelope around the unchanged renderer plan schema. The model can select a bounded lamp operation using the current basic color, relative brightness, power and recent conversation. The original exact command grammar was not expanded for the reported phrases. Known direct shortcuts, explicit stop/closing boundaries and button controls remain local; legacy visual feedback can reach AI first to distinguish it from a basic-light operation.
+- Server and client validate actions. Tests cover malformed or mixed action/scene outputs, arbitrary colors and brightness values, empty actions, fallback actions, late results after a new setting/goodbye, the normal receipt/processing timeline, B05 closure and Hi recovery. A provisional local motion repair cannot alter scene preferences when AI identifies a basic-light operation. The action placeholder is never displayed. All eleven situation compositions remain independent of the basic setting. Global hardware brightness remains default 10/255, cap 12/255.
+- Twelve real configured AI requests each made one upstream call and passed the expected intent check. They covered the exact reported phrases “灯光暖色一点” and “换黄色”, other Chinese paraphrases, relative and half brightness, departure, English/Korean controls, emotional warmth, quoted past speech and a final corrected color choice. Results are local in ignored `tmp/natural-ai-controls-results.json`; these samples do not establish universal recognition accuracy.
+- Local browser QA submitted the two original natural phrases through the normal composer and checked the basic-color control changed to warm white, then yellow. No live microphone or physical USB lamp was tested in this revision.
+
+
 ## User-controlled basic light and wake after light-off · 2026-12-03 · v3.13.0
 
 Complete suite: **407 passed, 0 failed**.

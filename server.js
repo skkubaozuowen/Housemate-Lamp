@@ -2,8 +2,9 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { isSameOrigin, listenHost } from './deployment.js';
-import { planLocal, normalizePreferences, normalizePlan } from './public/lib/planner.js';
+import { planLocal, normalizePreferences, normalizePlan, allowsAIInterpretation } from './public/lib/planner.js';
 import { requestPlan } from './response-api.js';
+import { normalizeBaseLight } from './public/lib/lamp-controls.js';
 import { LampService, handleLampRequest } from './lamp-bridge.js';
 
 const root = new URL('./', import.meta.url);
@@ -31,7 +32,9 @@ function sanitizeBody(raw) {
   const context = raw.context && typeof raw.context === 'object' ? raw.context : {};
   return {
     text: raw.text.trim(), history: history.map(item => ({ role: 'user', content: item.content })), mode: raw.mode || 'ai',
-    context: { preferences: normalizePreferences(context.preferences), currentPlan: context.currentPlan ? normalizePlan(context.currentPlan) : null, stableState: ['idle', 'hold', 'waiting', 'accompany', 'withdraw'].includes(context.stableState) ? context.stableState : 'idle' }
+    context: { preferences: normalizePreferences(context.preferences), currentPlan: context.currentPlan ? normalizePlan(context.currentPlan) : null,
+      baseLight:normalizeBaseLight(context.baseLight), lightOn:typeof context.lightOn === 'boolean' ? context.lightOn : true,
+      stableState: ['idle', 'hold', 'waiting', 'accompany', 'withdraw'].includes(context.stableState) ? context.stableState : 'idle' }
   };
 }
 async function readBody(req) {
@@ -82,7 +85,7 @@ export function createServer({ keyProvider = getKey, fetchImpl = globalThis.fetc
       let key = '';
       try { key = await keyProvider(); } catch { /* Missing configuration follows the explicit demo route. */ }
       if (!key) return json(res, 200, { ...base, mode: 'demo', source: 'demo', reason: 'unconfigured', retryable: false });
-      if (local.priority) return json(res, 200, { ...base, mode: 'ai', source: 'local_rule' });
+      if (!allowsAIInterpretation(local)) return json(res, 200, { ...base, mode: 'ai', source: 'local_rule' });
       if (cancellation.signal.aborted) return;
       let timedOut = false;
       const timeout = new AbortController();
@@ -95,7 +98,8 @@ export function createServer({ keyProvider = getKey, fetchImpl = globalThis.fetc
       ]);
       if (cancellation.signal.aborted || res.destroyed) return;
       if (result.reason) return json(res, 200, { ...base, mode: 'demo', source: 'demo', reason: result.reason, retryable: true });
-      json(res, 200, { plan: result.plan, preferences: local.preferences, mode: 'ai', source: 'ai' });
+      json(res, 200, { plan: result.plan, ...(result.lampControl ? {lampControl:result.lampControl} : {}),
+        preferences: result.lampControl ? body.context.preferences : local.preferences, mode: 'ai', source: 'ai' });
     } catch {
       if (cancellation.signal.aborted || res.destroyed) return;
       // Upstream exception text may contain credentials; never return or log it.

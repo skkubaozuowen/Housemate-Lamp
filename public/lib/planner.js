@@ -103,6 +103,11 @@ export function applyPreferences(rawPlan, rawPreferences, currentPlan = null) {
 }
 
 export const SCENE_TYPES = SCENE_RESPONSE_TYPES;
+// Explicit boundaries remain immediate. Legacy visual feedback can describe a
+// natural basic-light request, so AI first distinguishes those two intentions.
+export function allowsAIInterpretation(local) {
+  return !local.priority || local.plan?.responseType === 'repair';
+}
 const SCENE_EXPRESSIONS = Object.freeze({
   celebrate: ['default', 'quiet'], setback: ['default', 'renew'], rest: ['default', 'fulfilled'],
   upcoming: ['default'], mixed: ['bittersweet'], everyday: ['default']

@@ -6,6 +6,46 @@ export const BASE_LIGHT_COLORS = Object.freeze(Object.fromEntries(Object.entries
 }).map(([key,rgb]) => [key,Object.freeze(rgb)])));
 export const DEFAULT_BASE_LIGHT = Object.freeze({color:'white',brightness:1});
 
+const LAMP_CONTROL_FIELDS = Object.freeze(['power','color','brightness','brightnessDelta']);
+const CONTROL_COLORS = Object.freeze([...Object.keys(BASE_LIGHT_COLORS),'next']);
+// The model emits every nullable field; application code receives a compact,
+// validated command. A null/no-op envelope must never consume a daily disclosure.
+export const AI_LAMP_CONTROL_SCHEMA = {
+  type:'object',additionalProperties:false,
+  properties:{
+    power:{type:['string','null'],enum:['on','off',null]},
+    color:{type:['string','null'],enum:[...CONTROL_COLORS,null]},
+    brightness:{type:['number','null'],minimum:.1,maximum:1},
+    brightnessDelta:{type:['number','null'],minimum:-.5,maximum:.5}
+  },
+  required:[...LAMP_CONTROL_FIELDS]
+};
+
+/** Strict compact command validation: never coerce or clamp model output. */
+export function validateLampControl(control) {
+  if (!control || typeof control !== 'object' || Array.isArray(control)) return false;
+  const keys = Object.keys(control);
+  if (!keys.length || keys.some(key => !LAMP_CONTROL_FIELDS.includes(key))) return false;
+  if (Object.hasOwn(control,'brightness') && Object.hasOwn(control,'brightnessDelta')) return false;
+  const valid = keys.every(key => {
+    const value = control[key];
+    if (key === 'power') return value === 'on' || value === 'off';
+    if (key === 'color') return CONTROL_COLORS.includes(value);
+    return typeof value === 'number' && Number.isFinite(value)
+      && (key === 'brightness' ? value >= .1 && value <= 1 : value >= -.5 && value <= .5);
+  });
+  return valid && (keys.some(key => key !== 'brightnessDelta') || control.brightnessDelta !== 0);
+}
+
+/** Decode the exact nullable API shape; malformed or empty output is rejected. */
+export function decodeLampControl(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const keys = Object.keys(raw);
+  if (keys.length !== LAMP_CONTROL_FIELDS.length || !LAMP_CONTROL_FIELDS.every(key => Object.hasOwn(raw,key))) return null;
+  const control = Object.fromEntries(LAMP_CONTROL_FIELDS.filter(key => raw[key] !== null).map(key => [key,raw[key]]));
+  return validateLampControl(control) ? control : null;
+}
+
 const clampBrightness = value => Math.max(.1,Math.min(1,value));
 export function normalizeBaseLight(raw) {
   const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};

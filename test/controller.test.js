@@ -4,6 +4,7 @@ import { SessionController } from '../public/lib/controller.js';
 import { createPlan } from '../public/lib/catalog.js';
 import { PALETTE_FAMILIES, colorGroup, selectPalette } from '../public/lib/palettes.js';
 import { BASE_LIGHT_COLORS } from '../public/lib/lamp-controls.js';
+import { planLocal } from '../public/lib/planner.js';
 class Renderer {
   constructor() { this.elapsed = 0; this.calls = []; }
   setPlan(plan, { colors, accentColors, avoidedColors, preserveProgress = false } = {}) {
@@ -15,6 +16,13 @@ class Renderer {
   finish() { this.elapsed = Math.max(this.elapsed, this.plan.durationMs); this.onComplete(this.plan); }
 }
 const deferred = () => { let resolve,reject; const promise=new Promise((a,b)=>{resolve=a;reject=b;}); return {promise,resolve,reject}; };
+// The real API preserves a legacy repair after AI interprets it as a response,
+// while ordinary disclosures still receive a separately interpreted scene.
+function legacyFeedbackReply({text,context}) {
+  const local=planLocal(text,context);
+  return local.priority&&local.plan.responseType==='repair'
+    ? {plan:local.plan,preferences:local.preferences,mode:'ai',source:'ai'} : null;
+}
 function session(requestPlan = async () => ({plan:createPlan('setback'),mode:'ai',source:'ai'}),mode='demo') {
   const renderer = new Renderer();
   const controller = new SessionController({ renderer, requestPlan, mode });
@@ -68,8 +76,12 @@ test('failed AI request has error gesture, retry path, and valid local continuat
   r.finish(); assert.equal(c.plan.responseType,'upcoming'); assert.equal(c.source,'demo');
 });
 test('New moment invalidates requests and clears preferences, notes and session scenes', async () => {
-  const d=deferred(); const {controller:c,renderer:r}=session(()=>d.promise,'ai');
-  await c.submit('不要蓝色'); c.saveScene(); c.recordFeedback('like','Gentle');
+  const d=deferred(); const {controller:c,renderer:r}=session(payload=>legacyFeedbackReply(payload)||d.promise,'ai');
+  await c.submit('不要蓝色');
+  assert.equal(c.plan.responseType,'acknowledge','AI interpretation of legacy feedback waits for the receipt');
+  r.finish(); assert.equal(c.plan.responseType,'repair');
+  assert.equal(c.source,'ai'); assert.ok(c.preferences.avoidedColors.includes('blue'));
+  c.saveScene(); c.recordFeedback('like','Gentle');
   const pending=c.submit('今天难过'); r.finish();
   c.reset(); assert.equal(c.history.length,0); assert.deepEqual(c.preferences.avoidedColors,[]);
   assert.equal(c.savedScenes.length,0); assert.equal(c.feedback.length,0); assert.equal(c.plan.responseType,'idle');
@@ -115,12 +127,16 @@ test('repair respects scaled motion when returning to company and changing mode'
 });
 
 test('color corrections retain motion and hue preferences while daily colors become a separate baseline', async () => {
-  let requests=0;
-  const {controller:c,renderer:r}=session(async()=>{requests++; return {plan:createPlan('celebrate'),mode:'ai',source:'ai'};},'ai');
+  const requests=[];
+  const {controller:c,renderer:r}=session(async payload=>{
+    requests.push(payload.text);
+    return legacyFeedbackReply(payload)||{plan:createPlan('celebrate'),mode:'ai',source:'ai'};
+  },'ai');
   const original=r.colors.map(color=>[...color]);
   await c.submit('保持现在的颜色'); r.finish(); r.finish();
   await c.submit('不要这个颜色');
-  assert.equal(c.plan.responseType,'repair'); assert.equal(c.source,'local_rule');
+  assert.equal(c.plan.responseType,'acknowledge'); assert.equal(c.source,'ai');
+  r.finish(); assert.equal(c.plan.responseType,'repair');
   assert.equal(c.preferences.lockedPalette,null);
   assert.notDeepEqual(r.colors,original);
   assert.deepEqual(r.colors,selectPalette(c.plan,c.preferences));
@@ -136,12 +152,14 @@ test('color corrections retain motion and hue preferences while daily colors bec
   r.finish(); assertBase(c,r,'pink');
   const speedScale=c.preferences.speedScale;
   await c.submit('慢一点');
-  assert.equal(c.plan.responseType,'repair');
+  assert.equal(c.plan.responseType,'acknowledge'); assert.equal(c.source,'ai');
+  r.finish(); assert.equal(c.plan.responseType,'repair');
   assert.ok(c.preferences.speedScale<speedScale);
   assert.deepEqual(c.baseLight,{color:'pink',brightness:1});
   r.finish();
   await c.submit('今天很开心'); r.finish();
-  assert.equal(requests,1,'explicit color commands skip the AI, later emotional sharing uses it');
+  assert.deepEqual(requests,['不要这个颜色','慢一点','今天很开心'],
+    'legacy feedback and emotional sharing reach AI, while explicit base colors and keep commands stay local');
   assert.equal(c.plan.responseType,'celebrate');
   assert.equal(c.plan.paletteFamily,'apricot_rose');
   assert.equal(c.preferences.lockedPalette,null);
@@ -197,14 +215,17 @@ test('keeping a basic color leaves scenes free while a research palette lock rem
 });
 
 test('latest basic color aborts an older AI response before it can overwrite the selected baseline', async () => {
-  const d=deferred(); let aborted;
-  const {controller:c,renderer:r}=session((_,signal)=>{aborted=signal;return d.promise;},'ai');
-  const previous=c.submit('今天过得怎么样呢'); r.finish();
-  await c.submit('换成蓝色');
-  assertBase(c,r,'blue'); assert.equal(aborted.aborted,true);
-  d.resolve({plan:createPlan('setback',{paletteFamily:'rose_lavender'}),source:'ai',mode:'ai'});
-  assert.equal(await previous,false,'a superseded network result is rejected');
-  assertBase(c,r,'blue');
+  for(const text of ['今天过得怎么样呢','不要这个颜色']) {
+    const d=deferred(); let aborted,payload;
+    const {controller:c,renderer:r}=session((request,signal)=>{payload=request;aborted=signal;return d.promise;},'ai');
+    const previous=c.submit(text); r.finish();
+    assert.equal(c.plan.responseType,'processing','both disclosures and AI-interpreted repairs remain genuinely pending');
+    await c.submit('换成蓝色');
+    assertBase(c,r,'blue'); assert.equal(aborted.aborted,true);
+    d.resolve(legacyFeedbackReply(payload)||{plan:createPlan('setback',{paletteFamily:'rose_lavender'}),source:'ai',mode:'ai'});
+    assert.equal(await previous,false,'a superseded network result is rejected');
+    assertBase(c,r,'blue');
+  }
 });
 
 test('manual color preview replaces an old lock while restoring a saved scene preserves its preferences', async () => {

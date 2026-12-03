@@ -1,6 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BASE_LIGHT_COLORS,DEFAULT_BASE_LIGHT,normalizeBaseLight,parseLampControl} from '../public/lib/lamp-controls.js';
+import {BASE_LIGHT_COLORS,DEFAULT_BASE_LIGHT,normalizeBaseLight,parseLampControl,AI_LAMP_CONTROL_SCHEMA,decodeLampControl,validateLampControl} from '../public/lib/lamp-controls.js';
+
+const nullableControl = overrides => ({power:null,color:null,brightness:null,brightnessDelta:null,...overrides});
+
+test('AI control schema exposes exactly four nullable fields with bounded values',()=>{
+  assert.equal(AI_LAMP_CONTROL_SCHEMA.type,'object');
+  assert.equal(AI_LAMP_CONTROL_SCHEMA.additionalProperties,false);
+  assert.deepEqual(AI_LAMP_CONTROL_SCHEMA.required,['power','color','brightness','brightnessDelta']);
+  assert.deepEqual(Object.keys(AI_LAMP_CONTROL_SCHEMA.properties),AI_LAMP_CONTROL_SCHEMA.required);
+  assert.deepEqual(AI_LAMP_CONTROL_SCHEMA.properties.color.enum,[...Object.keys(BASE_LIGHT_COLORS),'next',null]);
+  assert.deepEqual(AI_LAMP_CONTROL_SCHEMA.properties.power.enum,['on','off',null]);
+  assert.deepEqual(AI_LAMP_CONTROL_SCHEMA.properties.brightness,{type:['number','null'],minimum:.1,maximum:1});
+  assert.deepEqual(AI_LAMP_CONTROL_SCHEMA.properties.brightnessDelta,{type:['number','null'],minimum:-.5,maximum:.5});
+});
+
+test('nullable AI controls decode to detached compact commands without changing the grammar',()=>{
+  for(const power of ['on','off'])assert.deepEqual(decodeLampControl(nullableControl({power})),{power});
+  for(const color of [...Object.keys(BASE_LIGHT_COLORS),'next'])assert.deepEqual(decodeLampControl(nullableControl({color})),{color});
+  for(const brightness of [.1,.5,1])assert.deepEqual(decodeLampControl(nullableControl({brightness})),{brightness});
+  for(const brightnessDelta of [-.5,-.1,.1,.5])assert.deepEqual(decodeLampControl(nullableControl({brightnessDelta})),{brightnessDelta});
+  const raw=nullableControl({power:'on',color:'warm_white',brightness:.4});
+  const decoded=decodeLampControl(raw);
+  assert.deepEqual(decoded,{power:'on',color:'warm_white',brightness:.4});
+  decoded.color='pink';assert.equal(raw.color,'warm_white');
+  assert.deepEqual(decodeLampControl(nullableControl({color:'blue',brightnessDelta:0})),{color:'blue',brightnessDelta:0});
+  assert.equal(parseLampControl('灯光暖色一点'),null,'AI intent support does not add phrase-specific parser rules');
+});
+
+test('AI controls reject malformed, unknown, nonfinite, out-of-range and no-op outputs',()=>{
+  const invalid=[null,[],{},'off',nullableControl(),nullableControl({brightnessDelta:0}),
+    {power:'off'}, {...nullableControl({power:'off'}),script:'alert(1)'},
+    {...nullableControl({power:'off'}),motionPrimitive:'expand'},
+    nullableControl({power:'OFF'}),nullableControl({color:'named_blue'}),nullableControl({color:'__proto__'}),
+    nullableControl({brightness:'0.5'}),nullableControl({brightness:NaN}),nullableControl({brightness:Infinity}),
+    nullableControl({brightness:.099}),nullableControl({brightness:1.001}),
+    nullableControl({brightnessDelta:-.501}),nullableControl({brightnessDelta:.501}),
+    nullableControl({brightnessDelta:-Infinity}),nullableControl({brightnessDelta:NaN}),
+    nullableControl({brightness:.5,brightnessDelta:.1}),nullableControl({brightness:.5,brightnessDelta:0}),
+    nullableControl({color:undefined}),JSON.parse('{"power":"off","color":null,"brightness":null,"brightnessDelta":null,"__proto__":{}}')];
+  for(const raw of invalid)assert.equal(decodeLampControl(raw),null,JSON.stringify(raw));
+  const missing=nullableControl({power:'off'});delete missing.color;
+  assert.equal(decodeLampControl(missing),null);
+});
+
+test('compact control validation requires an operation and never accepts nullable or injected fields',()=>{
+  for(const control of [{power:'off'},{color:'warm_white'},{color:'next',brightnessDelta:-.5},{power:'on',brightness:1}])assert.equal(validateLampControl(control),true,JSON.stringify(control));
+  for(const control of [null,[],{},nullableControl({power:'off'}),{power:null},{brightnessDelta:0},
+    {color:'blue',brightness:.5,brightnessDelta:.1},{brightness:0},{brightnessDelta:1},
+    {brightnessDelta:Infinity},{brightness:.5,script:'alert(1)'},{color:'blue',durationMs:10000},
+    {power:true},{color:'constructor'},{brightness:'0.5'},JSON.parse('{"power":"off","__proto__":{}}')])assert.equal(validateLampControl(control),false,JSON.stringify(control));
+});
 
 test('basic-light normalization is bounded, fresh and independent of expressive palettes',()=>{
   assert.deepEqual(normalizeBaseLight(null),DEFAULT_BASE_LIGHT);

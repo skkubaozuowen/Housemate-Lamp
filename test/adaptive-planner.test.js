@@ -97,13 +97,14 @@ test('S02 may support after receiving distress without a retry phrase, but a dec
   assert.equal(planLocal('今天没做好，安慰我一下').plan.expression,'renew');
 });
 
-test('local explicit commands and boundaries take priority without model calls or duplicate preference scaling', async () => {
+test('boundaries stay immediate while AI distinguishes basic operations from legacy visual feedback without double scaling', async () => {
   const context={currentPlan:createPlan('celebrate'),preferences:{speedScale:.5,amplitudeScale:.8}};
   for(const text of ['我很难过，但让我一个人待着','想要蓝色','不要蓝色，改成粉色，慢一点']) {
     const local=planLocal(text,context);
     assert.equal(local.priority,true,text);
     const result=await remote(text,createScenePlan('setback','renew'),context,local);
-    assert.equal(result.request,undefined,text);
+    if(local.plan.responseType==='withdraw') assert.equal(result.request,undefined,text);
+    else assert.ok(result.request,'AI first distinguishes a basic-lamp operation from expressive feedback.');
     assert.deepEqual(result.plan,local.plan,text);
   }
 });
