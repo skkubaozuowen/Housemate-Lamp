@@ -8,6 +8,7 @@ Complete suite: **407 passed, 0 failed**.
 - Explicit closing commands play B05 and leave a zero RGB frame. Tests cover repeated closing and Hi / Hi Dino recovery, pending-request cancellation, a wake interrupting B05 and stale callbacks. Enabled voice remains enabled; whole-word Hi is accepted anywhere in the standby transcript without treating “this” or “high” as a wake.
 - Renderer tests cover zero output, brightness scaling, outgoing transitions, queued/pause behavior and the same RGB output consumed by USB. The hardware default remains the separately requested 10/255, bounded at 12/255.
 - Local in-app browser QA selected warm white at 40%, played a celebration and checked return to the same controls; checked B05 closing and the visible off/recovery controls. No physical lamp or live microphone recognition was repeated in this revision.
+- Railway deployment of the tested v3.13.0 source was successful. Seven served HTML/CSS/JS assets matched local SHA-256 hashes. Public browser QA accepted “换成暖光，亮度百分之六十”, received a real AI S01 response with its original apricot/rose palette, returned to warm white at 60%, and exercised closing/recovery controls. Live speech recognition and physical USB remain unobserved this turn.
 
 
 ## Visible degrees across the six situation families · 2026-11-20 · v3.11.0
