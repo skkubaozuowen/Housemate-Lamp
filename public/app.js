@@ -26,7 +26,7 @@ function updateLightContrast(frame) {
   brightness /= frame.length / 3;
   // Follow the visible crossfade, including a paused frame. Separate thresholds
   // keep a few twinkling pixels from repeatedly changing the text treatment.
-  const dark = brightness < (lightDark ? 144 : 116);
+  const dark = brightness < (lightDark ? 156 : 144);
   if (dark === lightDark) return;
   lightDark = dark;
   document.body.classList.toggle('light-dark', dark);
