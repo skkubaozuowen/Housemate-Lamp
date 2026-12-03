@@ -168,19 +168,24 @@ test('a new manual voice turn discards previous standby chatter', async t => {
   await harness.clock.tick(6200); assert.deepEqual(harness.submits, ['Only this moment']);
 });
 
-test('wake matching requires an utterance prefix and excludes names embedded inside ordinary narration', () => {
+test('wake matching accepts independent Hi anywhere while retaining named greeting aliases', () => {
   for (const [text, expected] of [
     ['Hi Dino, I feel happy.', 'I feel happy.'], ['HEY DINO! Hello again', 'Hello again'],
-    ['哈喽迪诺，我今天很开心', '我今天很开心'], ['你好戴诺。今天真好', '今天真好'], ['하이 디노, 오늘 행복해요', '오늘 행복해요']
+    ['哈喽迪诺，我今天很开心', '我今天很开心'], ['你好戴诺。今天真好', '今天真好'], ['하이 디노, 오늘 행복해요', '오늘 행복해요'],
+    ['Hi', ''], ['HI! I am home', 'I am home'], ['Room chatter, hi dino, I am tired', 'I am tired'],
+    ['Could you hear me? hi, turn on the lamp', 'turn on the lamp'], ['I said Hi Dino yesterday', 'yesterday'],
+    ['Hi dinosaur', 'dinosaur'], ['Hi Hi Dino', ''], ['HiDino, hello again', 'hello again']
   ]) assert.deepEqual(extractWake(text), {matched:true, text:expected});
-  for (const text of ['I said Hi Dino yesterday', 'A dinosaur is here', 'Hi dinosaur', '你好朋友，迪诺今天好吗']) assert.equal(extractWake(text).matched, false);
+  for (const text of ['this is quiet', 'high light', 'highlight the room', 'I think it is bright', 'a_higher_light', 'A dinosaur is here', '你好朋友，迪诺今天好吗']) assert.equal(extractWake(text).matched, false, text);
   assert.deepEqual(extractWake('Hi Dino'), {matched:true, text:''});
 });
 
 test('wake-only speech never reaches the AI and repeated wake revisions open just one clean turn', async t => {
   const harness = await enabled(t); harness.voice.stopTurn();
   const wake = harness.current();
-  wake.onresult(event([['Hi Dino']])); assert.equal(harness.voice.state.phase, 'listening'); assert.equal(harness.voice.state.transcript, '');
+  const turn = harness.voice.turn;
+  wake.onresult(event([['Hi']])); assert.equal(harness.voice.state.phase, 'listening'); assert.equal(harness.voice.state.transcript, '');
+  wake.onresult(event([['Hi Dino']])); assert.equal(harness.voice.turn, turn + 1); assert.equal(harness.voice.state.transcript, '');
   wake.onresult(event([['Hi Dino I feel good']]));
   wake.onresult(event([['Hi Dino I feel wonderful', true]]));
   assert.equal(harness.voice.state.transcript, 'I feel wonderful');
@@ -201,10 +206,20 @@ test('earlier non-wake final results in standby do not block a new wake utteranc
 test('a wake greeting split across consecutive recognition segments still strips the whole prefix', async t => {
   const harness = await enabled(t); harness.voice.stopTurn();
   const wake = harness.current();
-  wake.onresult(event([['Hi', true]])); assert.equal(harness.voice.state.phase, 'standby');
+  wake.onresult(event([['Hi', true]])); assert.equal(harness.voice.state.phase, 'listening');
   wake.onresult(event([['Hi', true], ['Dino, I had a good day']], 1));
   assert.equal(harness.voice.state.transcript, 'I had a good day');
   await harness.clock.tick(6200); assert.deepEqual(harness.submits, ['I had a good day']);
+});
+
+test('standby chatter is discarded when a standalone Hi appears later, while Hi in actual content is retained', async t => {
+  const harness = await enabled(t); harness.voice.stopTurn();
+  const wake = harness.current();
+  wake.onresult(event([['This light is high', true]])); assert.equal(harness.voice.state.phase, 'standby');
+  wake.onresult(event([['This light is high', true], ['Wait, hi, I said hi to my friend today', true]], 1));
+  assert.equal(harness.voice.state.phase, 'listening');
+  assert.equal(harness.voice.state.transcript, 'I said hi to my friend today');
+  await harness.clock.tick(3200); assert.deepEqual(harness.submits, ['I said hi to my friend today']);
 });
 
 test('Chinese and Korean turns use English wake detection, then restore the chosen language without stale wake text', async t => {
@@ -246,6 +261,30 @@ test('the cross-language handoff preserves recognized remainder while excluding 
   harness.current().onresult(event([['今天是我的生日', true]]));
   assert.equal(harness.voice.state.transcript, '我很开心今天是我的生日');
   await harness.clock.tick(6200); assert.deepEqual(harness.submits, ['我很开心今天是我的生日']);
+});
+
+test('Hi followed by Dino after a language handoff strips the split address without losing the content', async t => {
+  for (const [language, address, words] of [['zh-CN', 'Dino', '把灯换成暖光'], ['ko-KR', '디노', '따뜻한 빛으로 바꿔 줘']]) {
+    const harness = fixture(t); await harness.voice.enable({language}); harness.voice.stopTurn();
+    const wake = harness.current(), previousTurn = harness.voice.turn;
+    wake.onresult(event([['Hi', true]]));
+    assert.equal(harness.voice.state.phase, 'listening'); assert.equal(harness.voice.state.transcript, '');
+    await harness.clock.tick(150);
+    const content = harness.current(); assert.equal(content.lang, language);
+    content.onresult(event([[address, true]])); assert.equal(harness.voice.state.transcript, '');
+    content.onresult(event([[address, true], [words, true]], 1));
+    assert.equal(harness.voice.state.transcript, words); assert.equal(harness.voice.turn, previousTurn + 1);
+    await harness.clock.tick(3300); assert.deepEqual(harness.submits, [words]);
+  }
+});
+
+test('an empty language recognizer restart retains the pending split wake address filter', async t => {
+  const harness = fixture(t); await harness.voice.enable({language:'zh-CN'}); harness.voice.stopTurn();
+  harness.current().onresult(event([['Hi', true]])); await harness.clock.tick(150);
+  harness.current().onend(); await harness.clock.tick(250);
+  harness.current().onresult(event([['Hi Dino, 我今天很累', true]]));
+  assert.equal(harness.voice.state.transcript, '我今天很累');
+  await harness.clock.tick(3300); assert.deepEqual(harness.submits, ['我今天很累']);
 });
 
 test('off, pause, destroy and turn cancellation during a language handoff cannot start a stale content recognizer', async t => {

@@ -537,7 +537,7 @@ function unfoldScene(scene,{anchors,progress},type) {
 }
 
 /** accentColors contains up to three already preference-filtered closing hues. */
-export function renderFrame(plan = {}, elapsedMs = 0, {reducedMotion=false,colors,accentColors=[],avoidedColors=[],handoff} = {}) {
+export function renderFrame(plan = {}, elapsedMs = 0, {reducedMotion=false,colors,accentColors=[],avoidedColors=[],handoff,idleColor=[255,255,255],idleBrightness=1} = {}) {
   const defaults = CATALOG[plan.responseType] || CATALOG.idle;
   const type = CATALOG[plan.responseType] ? plan.responseType : 'idle';
   const duration=clamp(number(plan.durationMs,defaults.durationMs),400,20000);
@@ -548,9 +548,15 @@ export function renderFrame(plan = {}, elapsedMs = 0, {reducedMotion=false,color
   const amp=clamp(number(plan.amplitude,defaults.amplitude));
   const energy=clamp(number(plan.energy,defaults.energy));
   const primitive=MOTION_PRIMITIVES.includes(plan.motionPrimitive) ? plan.motionPrimitive : defaults.motionPrimitive;
-  // Availability is ordinary white light, independent of a preceding scene's
-  // pigments, saved seed, or color preferences. Manual non-idle holds stay intact.
-  if(type==='idle'&&primitive==='hold')return new Uint8ClampedArray(LED_SIZE*LED_SIZE*3).fill(255);
+  // The basic lamp uses only its explicit base-light settings, independent of
+  // scene pigments or saved palettes. These settings never tint an expression.
+  if(type==='idle'&&primitive==='hold') {
+    const brightness=clamp(number(idleBrightness,1));
+    const rgb=Array.from({length:3},(_,channel)=>clamp(number(idleColor?.[channel],255),0,255)*brightness);
+    const frame=new Uint8ClampedArray(LED_SIZE*LED_SIZE*3);
+    for(let index=0;index<frame.length;index++)frame[index]=rgb[index%3];
+    return frame;
+  }
   const phase=phaseFor(number(plan.seed,0));
   // Ordinary finite motions hold their endpoint. Selected native responses
   // retain a continuing ambient tail while their finite opening runs only once.
@@ -733,6 +739,7 @@ export class LightRenderer {
     this.source=document.createElement('canvas');this.source.width=LED_SIZE;this.source.height=LED_SIZE;
     this.sourceContext=this.source.getContext('2d',{alpha:false});
     this._plan=null;this._elapsed=0;this._frame=new Uint8ClampedArray(LED_SIZE*LED_SIZE*3).fill(255);
+    this._idleColor=[255,255,255];this._idleBrightness=1;
     this._paused=false;this._reducedMotion=false;this._grid=false;this._destroyed=false;
     this._lastNow=null;this._raf=null;this._transition=null;this._pending=null;this._completed=false;
     this._voiceActive=false;this._voiceLevel=0;this._voiceElapsed=0;this._voiceDirty=false;this._pendingVoice=null;this._redrawOnResume=false;
@@ -749,16 +756,19 @@ export class LightRenderer {
   get elapsedMs(){return this._elapsed;}
   get frame(){return this._frame;}
   get paused(){return this._paused;}
-  setPlan(plan,{colors,accentColors=[],avoidedColors=[],preserveProgress=false}={}) {
+  setPlan(plan,{colors,accentColors=[],avoidedColors=[],preserveProgress=false,idleColor=[255,255,255],idleBrightness=1}={}) {
     if(this._destroyed)return;
-    const next={plan,colors:colors?.map(color=>[...color]),accentColors:accentColors.map(color=>[...color]),avoidedColors:[...avoidedColors],preserveProgress};
+    const next={plan,colors:colors?.map(color=>[...color]),accentColors:accentColors.map(color=>[...color]),avoidedColors:[...avoidedColors],preserveProgress,
+      idleColor:Array.from({length:3},(_,channel)=>clamp(number(idleColor?.[channel],255),0,255)),idleBrightness:clamp(number(idleBrightness,1))};
     if(this._paused){this._pending=next;return;}
     this._applyPlan(next);this._schedule();
   }
-  _applyPlan({plan,colors,accentColors=[],avoidedColors=[],preserveProgress=false},{paint=true}={}) {
+  _applyPlan({plan,colors,accentColors=[],avoidedColors=[],preserveProgress=false,idleColor=[255,255,255],idleBrightness=1},{paint=true}={}) {
     const prior=this._plan,from=this._frame.slice(),priorElapsed=this._elapsed;
     const priorColors=this._colors,priorAccents=this._accentColors,priorAvoided=this._avoidedColors;
+    const priorIdleColor=this._idleColor,priorIdleBrightness=this._idleBrightness;
     this._plan=plan;this._colors=colors;this._accentColors=accentColors;this._avoidedColors=avoidedColors;this._elapsed=preserveProgress&&prior ? this._elapsed : 0;
+    this._idleColor=idleColor;this._idleBrightness=idleBrightness;
     this._completed=false;
     // A plan may arrive while Dino is listening. Keep its new timeline pending
     // beneath the voice field, without replacing that field or its entry fade.
@@ -779,7 +789,7 @@ export class LightRenderer {
       const anchors=returning ? [] : fromType==='processing'
         ? processingAnchors(priorElapsed/1000*number(prior?.speed,.9),phase,amp).map(point=>({x:point.x+offset.x,y:point.y+offset.y}))
         : [{x:.475+(voiceExit?0:offset.x),y:.45+(voiceExit?0:offset.y)},{x:.535+(voiceExit?0:offset.x),y:.475+(voiceExit?0:offset.y)}];
-      source={plan:prior,elapsed:priorElapsed,colors:priorColors,accentColors:priorAccents,avoidedColors:priorAvoided,anchors,voice:voiceExit,voiceElapsed:this._voiceElapsed,voiceLevel:this._voiceLevel};
+      source={plan:prior,elapsed:priorElapsed,colors:priorColors,accentColors:priorAccents,avoidedColors:priorAvoided,idleColor:priorIdleColor,idleBrightness:priorIdleBrightness,anchors,voice:voiceExit,voiceElapsed:this._voiceElapsed,voiceLevel:this._voiceLevel};
     }
     this._transition=(prior||voiceExit)&&duration>0 ? {from,duration,elapsed:0,...(voiceExit?{voice:true}:{}),...(returning?{returnToIdle:true}:{}),...(source?{source}:{})} : null;
     if(paint){this._compose();this._paint();}
@@ -839,21 +849,21 @@ export class LightRenderer {
     const progress=transition ? ease(transition.elapsed/transition.duration) : 1;
     const handoff=transition?.source&&!this._voiceActive ? {anchors:transition.source.anchors,progress} : undefined;
     const target=this._voiceActive ? renderVoiceFrame(this._voiceLevel,this._voiceElapsed,{reducedMotion:this._reducedMotion})
-      : this._plan ? renderFrame(this._plan,this._elapsed,{reducedMotion:this._reducedMotion,colors:this._colors,accentColors:this._accentColors,avoidedColors:this._avoidedColors,handoff})
+      : this._plan ? renderFrame(this._plan,this._elapsed,{reducedMotion:this._reducedMotion,colors:this._colors,accentColors:this._accentColors,avoidedColors:this._avoidedColors,handoff,idleColor:this._idleColor,idleBrightness:this._idleBrightness})
         : new Uint8ClampedArray(LED_SIZE*LED_SIZE*3).fill(255);
     if(transition) {
       let source=transition.from;
       if(transition.source&&!this._reducedMotion&&!this._voiceActive) {
         const state=transition.source;
         const live=state.voice ? renderVoiceFrame(state.voiceLevel,state.voiceElapsed+transition.elapsed)
-          : renderFrame(state.plan,state.elapsed+transition.elapsed,{colors:state.colors,accentColors:state.accentColors,avoidedColors:state.avoidedColors});
+          : renderFrame(state.plan,state.elapsed+transition.elapsed,{colors:state.colors,accentColors:state.accentColors,avoidedColors:state.avoidedColors,idleColor:state.idleColor,idleBrightness:state.idleBrightness});
         // Keep the exact displayed first frame even if a network result arrives
         // during an earlier handoff; then let its outgoing light keep moving.
         const release=ease(transition.elapsed/180)*(transition.returnToIdle ? .15*(1-progress) : 1);
         source=live.map((value,index)=>mix(transition.from[index],value,release));
       }
-      // Moving color fields dissolve directly into the white basic light.
-      // Only their color contrast recedes; there is no whole-lamp dimming stage.
+      // Moving color fields dissolve directly into the selected basic light.
+      // There is no extra dimming stage before the chosen resting color or off.
       this._frame=target.map((value,index)=>mix(source[index],value,progress));
       if(progress>=1)this._transition=null;
     } else this._frame=target;

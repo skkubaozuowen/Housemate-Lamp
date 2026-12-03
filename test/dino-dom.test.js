@@ -122,6 +122,8 @@ test('manual editing cancels a pending spoken turn to standby and preserves the 
   assert.equal(h.$('question').value,'My corrected typed draft.'); assert.equal(old.aborts,1);
   assert.equal(h.voice.enabled,true); assert.equal(h.streams[0].track.stops,0,'Visible standby intentionally keeps wake listening enabled.');
   assert.equal(h.$('dino-listen').disabled,false);
+  assert.match(h.$('voice-status').textContent,/“Hi” or “Hi Dino”/);
+  assert.match(h.$('dino-wake-status').textContent,/“Hi” or “Hi Dino”/);
   stale.result(result('Do not overwrite')); stale.end(); stale.error({error:'network'}); h.clock.tick(10000); await flush();
   assert.equal(h.voice.state.phase,'standby'); assert.equal(h.$('question').value,'My corrected typed draft.'); assert.deepEqual(h.submitted,[]);
 });
@@ -144,6 +146,24 @@ test('Dino language and send/cancel/type controls operate on the selected turn',
   assert.equal(h.voice.state.phase,'standby'); assert.equal(h.$('question').focused,true);
   assert.deepEqual(h.$('question').focusOptions,{preventScroll:true});
   assert.equal(h.$('question').value,'Keep this typed draft.');
+});
+
+test('submitting lamp-off words keeps voice available for standalone Hi and the next clean spoken turn', async t => {
+  const h = harness(t); await h.enable('en-US');
+  const first = h.instances.at(-1);
+  first.onresult(result('Turn the lamp off')); h.$('dino-send').click(); first.onend(); await flush();
+  assert.deepEqual(h.submitted,['Turn the lamp off']); assert.equal(h.voice.state.phase,'standby');
+  assert.equal(h.voice.enabled,true); assert.equal(h.streams[0].track.stops,0);
+  assert.equal(h.$('dino-stage').hidden,true); assert.equal(h.$('dino-controls').hidden,false);
+  assert.match(h.$('dino-wake-status').textContent,/“Hi” or “Hi Dino”/);
+  const wake = h.instances.at(-1);
+  wake.onresult(result('Hi')); assert.equal(h.voice.state.phase,'listening');
+  assert.equal(h.$('dino-stage').hidden,false); assert.equal(h.$('dino-send').disabled,true);
+  wake.onresult(result('Hi Dino, make it warm'));
+  assert.equal(h.$('dino-transcript').textContent,'make it warm');
+  h.$('dino-send').click(); wake.onend(); await flush();
+  assert.deepEqual(h.submitted,['Turn the lamp off','make it warm']);
+  assert.equal(h.voice.state.phase,'standby'); assert.equal(h.calls.length,1);
 });
 
 test('hidden, Escape, off and destroy release capture and ignore old callbacks without restarting', async t => {

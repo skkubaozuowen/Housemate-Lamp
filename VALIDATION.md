@@ -1,5 +1,15 @@
 # Prototype validation
 
+## User-controlled basic light and wake after light-off · 2026-12-03 · v3.13.0
+
+Complete suite: **407 passed, 0 failed**.
+
+- Basic color and relative idle brightness are separate session settings. Direct control commands bypass AI; S01–S06 preserve their scene RGB output. All eleven variants are checked against the same original compositions with a custom basic setting, then return to that setting.
+- Explicit closing commands play B05 and leave a zero RGB frame. Tests cover repeated closing and Hi / Hi Dino recovery, pending-request cancellation, a wake interrupting B05 and stale callbacks. Enabled voice remains enabled; whole-word Hi is accepted anywhere in the standby transcript without treating “this” or “high” as a wake.
+- Renderer tests cover zero output, brightness scaling, outgoing transitions, queued/pause behavior and the same RGB output consumed by USB. The hardware default remains the separately requested 10/255, bounded at 12/255.
+- Local in-app browser QA selected warm white at 40%, played a celebration and checked return to the same controls; checked B05 closing and the visible off/recovery controls. No physical lamp or live microphone recognition was repeated in this revision.
+
+
 ## Visible degrees across the six situation families · 2026-11-20 · v3.11.0
 
 Independent complete suite: **339 passed, 0 failed**. `git diff --check` passed.
@@ -406,3 +416,15 @@ This section supersedes v2.0.1's automatic keeping of a requested color. `npm te
 - Independent final-pixel checks across eleven expressions, seven hue exclusions, three parameter settings and six times found **0 forbidden-hue pixels among 354,816 pixels**. A luminous, continuous white shoulder prevents forbidden intermediate mixtures. The previously problematic S01 example changes by at most 1/255 per millisecond near the tested crossing. A final quantization margin covers low-chroma boundary colors.
 - Actual online calls through the existing configured service used twelve invented Chinese test utterances, covering every expression and an additional strong-anger S02 case. All twelve returned `source: ai`, valid plans and the expected family/branch/mixed mode. After refining the S02 orchestration guidance, three further real calls returned: mild difficulty with 2 waves / 2 spots / accent scale .75; vividly expressed anger with 3 waves / 6 spots / accent scale 1.2; requested comfort with the supportive branch, no retry keyword, a .38 support entry and .65 support strength. These are observed sample outputs rather than fixed wording or deterministic trigger guarantees. Private API credentials were never printed or exposed to the browser.
 - The local app was visually exercised through its normal composer and research drawer. The existing service was restarted on port 3000 with its original local USB feature enabled; the prior service had no connected device session. Hardware was disconnected during this update, so this verification establishes the software frame/transport behavior, not a new physical-lamp visual observation. Voice semantics remain recognized-text interpretation rather than acoustic emotion recognition.
+
+## Local lamp brightness calibration - 2026-11-25
+
+- The researcher reported a separate 5 V / 10 A / 50 W supply and requested higher overall brightness. The digital operating setting was changed from 3 to 8 / 255, with a host and firmware ceiling of 12 / 255. The authoring RGB frames and animation logic are unchanged.
+- Targeted lamp bridge, hardware client and voice-to-lamp integration checks: 55 passed, 0 failed. New checks cover the operating setting, the ceiling, old firmware with cap 3, rejection above the ceiling and unchanged RGB payloads.
+- Nano Old Bootloader firmware compiled to 5164 flash bytes and 252 bytes static SRAM. The pre-update 32768-byte flash was backed up to `.local-hardware/backups/housemate-before-brightness-20261125.hex`. Upload succeeded after one bootloader handshake retry; independent avrdude readback verified all 5164 programmed bytes.
+- The updated local service and physical board reconnected on `/dev/cu.usbserial-A5069RR4`; READY reported a cap of 12, API/UI reported brightness 8, and two frames were acknowledged at the UI check. The owning local page remains connected. Screenshot and verification record: `output/brightness_20261125/`. No optical brightness or power consumption measurement was taken.
+
+### Brightness follow-up - 10 / 255
+
+- At the researcher's request, changed the global hardware operating setting and the next-start default from 8 to 10 / 255; the firmware/host ceiling remains 12. Existing bridge tests passed 31/31.
+- The local control UI showed 10 / 255 with four acknowledged frames. The subsequent service status confirmed brightness 10, but the USB board had disconnected and no USB ports were enumerated. The setting is retained for the next connection. Record: `output/brightness_20261125/Verification_10_255.json`.

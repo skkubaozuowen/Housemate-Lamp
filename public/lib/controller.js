@@ -1,6 +1,7 @@
 import { createPlan, hasAmbientTail } from './catalog.js';
 import { planLocal, normalizePlan, validatePlan, normalizePreferences, applyPreferences, SCENE_TYPES } from './planner.js';
 import { PALETTE_FAMILIES, selectPalette, colorGroup, isPaletteAllowed, isSemanticMixedPalette, paletteSettings, resolvePaletteFamily } from './palettes.js';
+import { DEFAULT_BASE_LIGHT, BASE_LIGHT_COLORS, normalizeBaseLight, parseLampControl } from './lamp-controls.js';
 
 /** Coordinates one request and one rendering timeline. No transcript is persisted. */
 export class SessionController {
@@ -13,6 +14,9 @@ export class SessionController {
     this.mode = mode;
     this.history = [];
     this.preferences = normalizePreferences({});
+    this.baseLight = normalizeBaseLight(DEFAULT_BASE_LIGHT);
+    this.lightOn = true;
+    this.poweringOff = false;
     this.stableState = 'idle';
     this.stablePlan = createPlan('idle', { seed });
     this.plan = this.stablePlan;
@@ -30,7 +34,8 @@ export class SessionController {
     return { plan: this.plan, phase: this.phase, stableState: this.stableState,
       preferences: structuredClone(this.preferences), mode: this.mode, source: this.source,
       lastText: this.lastText, fallback: this.fallback, paused: this.paused,
-      savedScenes: this.savedScenes, feedback: this.feedback, historyCount: this.history.length };
+      savedScenes: this.savedScenes, feedback: this.feedback, historyCount: this.history.length,
+      baseLight: { ...this.baseLight }, lightOn: this.lightOn, poweringOff: this.poweringOff };
   }
   emit() { this.onChange(this.snapshot()); }
   display(plan, { preserveProgress = false } = {}) {
@@ -43,9 +48,10 @@ export class SessionController {
       || isSemanticMixedPalette(lock) && !this.preferences.rejectedPalettes.includes(lock.paletteFamily))) Object.assign(this.plan, lock);
     this.plan.paletteFamily = basicLight ? 'neutral_gray' : resolvePaletteFamily(this.plan, this.preferences) || 'neutral_gray';
     if (basicLight) this.plan.colorCount = 1;
-    // The ordinary lamp is white. Color preferences remain in the session for
-    // the next expression without tinting the resting lamp between turns.
-    const colors = basicLight ? [[255,255,255]] : selectPalette(this.plan, this.preferences);
+    // Everyday settings belong to the resting lamp, independently of the
+    // emotional compositions and any explicitly kept expression palette.
+    const idleColor = [...BASE_LIGHT_COLORS[this.baseLight.color]];
+    const colors = basicLight ? [idleColor] : selectPalette(this.plan, this.preferences);
     // Late celebration flecks are optional: a named/kept palette or a declined
     // hue must never acquire an extra color behind the user's choice.
     const allowStars = this.plan.responseType === 'celebrate' && this.plan.expression !== 'quiet'
@@ -58,11 +64,13 @@ export class SessionController {
       .map(hex => hex.match(/[a-f\d]{2}/gi).map(value => parseInt(value, 16)))
       .filter(color => !this.preferences.avoidedColors.includes(colorGroup(color))) : [];
     this.rendering = { colors, accentColors,
+      ...(basicLight ? { idleColor, idleBrightness: this.lightOn ? this.baseLight.brightness : 0 } : {}),
       ...(this.preferences.avoidedColors.length ? { avoidedColors:[...this.preferences.avoidedColors] } : {}) };
     this.renderer.setPlan(this.plan, { ...this.rendering, preserveProgress });
     this.emit();
   }
   cancel() {
+    this.poweringOff = false;
     this.sequence += 1;
     this.abort?.abort();
     this.abort = null;
@@ -73,7 +81,17 @@ export class SessionController {
   async submit(rawText, { retry = false, fromVoice = false } = {}) {
     const text = rawText.trim();
     if (!text || text.length > 2000) return false;
+    const keepBasic = this.plan.responseType === 'idle' && /^(?:保持(?:现在的?|这个|当前的?)?(?:颜色|配色)|保留这个颜色|就这个颜色|就保持这样|keep (?:this|the current) (?:colou?r|palette)|keep this one|이\s*색\s*(?:유지|그대로))[。.!！\s]*$/iu.test(text);
+    const control = parseLampControl(text) || (keepBasic ? {power:'on'} : null);
+    if (control) {
+      // A combined request can still carry an existing motion correction or
+      // explicit hue refusal without turning the basic color into a scene lock.
+      const correction = planLocal(text, {preferences:this.preferences, currentPlan:this.plan, stableState:this.stableState});
+      if (correction.priority && correction.plan.responseType === 'repair') this.preferences = normalizePreferences(correction.preferences);
+      this.controlLamp(control, { text }); return true;
+    }
     this.cancel();
+    this.lightOn = true;
     const token = this.sequence;
     this.lastText = text;
     this.fallback = null;
@@ -130,6 +148,46 @@ export class SessionController {
     }
     return true;
   }
+  controlLamp(control, { text = '' } = {}) {
+    this.cancel();
+    this.fallback = null;
+    this.source = this.mode === 'demo' ? 'demo' : 'local_rule';
+    if (text) {
+      this.lastText = text;
+      this.history = [...this.history, { role: 'user', content: text }].slice(-10);
+    }
+    const colors = Object.keys(BASE_LIGHT_COLORS);
+    const color = control.color === 'next'
+      ? colors[(colors.indexOf(this.baseLight.color) + 1) % colors.length]
+      : control.color ?? this.baseLight.color;
+    const brightness = control.brightness ?? (this.baseLight.brightness + (control.brightnessDelta || 0));
+    this.baseLight = normalizeBaseLight({ color, brightness });
+    if (control.color) this.preferences = normalizePreferences({...this.preferences, lockedPalette:null});
+    // Closing light is not closing voice or the browser session. Keep the
+    // selected baseline ready for the next wake, including a wake during B05.
+    if (control.power === 'off') {
+      if (!this.lightOn) { this.emit(); return; }
+      this.paused = false;
+      this.renderer.setPaused(false);
+      this.respond(createPlan('farewell', { seed: this.plan.seed }));
+      return;
+    }
+    this.lightOn = true;
+    this.paused = false;
+    this.renderer.setPaused(false);
+    this.settle('idle', { transitionMs: 450 });
+  }
+  wake({ greet = true } = {}) {
+    if (this.lightOn && !this.poweringOff) return false;
+    this.cancel();
+    this.lightOn = true;
+    this.paused = false;
+    this.renderer.setPaused(false);
+    this.fallback = null;
+    this.settle('idle', { transitionMs: 450 });
+    if (greet) this.respond(createPlan('greet', { seed: this.plan.seed }));
+    return true;
+  }
   resolvePending() {
     if (!this.pending) return;
     const result = this.pending;
@@ -142,6 +200,7 @@ export class SessionController {
   }
   respond(rawPlan) {
     const plan = normalizePlan(rawPlan);
+    this.poweringOff = plan.responseType === 'farewell';
     this.phase = 'responding';
     this.display(plan);
     // Preserve the pre-thanks boundary state; ephemeral thanks never re-opens it.
@@ -167,6 +226,12 @@ export class SessionController {
       this.respond(next);
       return;
     }
+    if (this.plan.responseType === 'farewell') {
+      this.lightOn = false;
+      this.poweringOff = false;
+      this.settle('idle', { transitionMs: 450 });
+      return;
+    }
     const returnsToBasic = ['clarify','farewell',...SCENE_TYPES].includes(this.plan.responseType)
       && !(this.plan.responseType === 'rest' && this.plan.nextState === 'accompany');
     // An explicit manual color/movement correction may keep the adjusted lamp.
@@ -175,14 +240,14 @@ export class SessionController {
       : this.plan.responseType === 'repair' && this.plan.nextState === 'idle' ? 'hold' : this.plan.nextState;
     this.settle(next);
   }
-  settle(next = 'hold') {
+  settle(next = 'hold', { transitionMs } = {}) {
     const palette = { ...paletteSettings(this.plan), seed: this.plan.seed };
     this.stableState = next;
     this.phase = next === 'waiting' ? 'waiting' : 'idle';
     let stable;
     if (next === 'accompany') stable = createPlan('rest', { ...palette, loop:true, nextState:'accompany' });
     else if (next === 'idle') stable = createPlan('idle', {
-      seed:this.plan.seed, transitionMs:SCENE_TYPES.includes(this.plan.responseType) ? 2000 : 450 });
+      seed:this.plan.seed, transitionMs:transitionMs ?? (SCENE_TYPES.includes(this.plan.responseType) ? 2000 : 450) });
     else stable = createPlan(next === 'withdraw' ? 'withdraw' : 'wait', {
       ...palette, motionPrimitive: 'hold', energy: 0, amplitude: 0, loop: true,
       nextState: next, requiresUserInput: next === 'waiting', transitionMs: 900 });
@@ -219,6 +284,7 @@ export class SessionController {
   }
   preview(plan, { replacePalette = true } = {}) {
     this.cancel();
+    this.lightOn = true;
     this.fallback = null;
     this.phase = 'preview';
     this.source = 'preview';
@@ -243,6 +309,8 @@ export class SessionController {
     this.cancel();
     this.history = [];
     this.preferences = normalizePreferences({});
+    this.baseLight = normalizeBaseLight(DEFAULT_BASE_LIGHT);
+    this.lightOn = true;
     this.paused = false;
     this.renderer.setPaused(false);
     this.lastText = '';
@@ -257,7 +325,8 @@ export class SessionController {
   }
   saveScene() {
     const scene = { name: `Study ${this.savedScenes.length + 1}`, plan: structuredClone(this.plan),
-      preferences: structuredClone(this.preferences), rendering:structuredClone(this.rendering) };
+      preferences: structuredClone(this.preferences), rendering:structuredClone(this.rendering),
+      ...(this.plan.responseType === 'idle' ? { baseLight:{ ...this.baseLight }, lightOn:this.lightOn } : {}) };
     this.savedScenes.push(scene);
     this.emit();
   }
@@ -270,6 +339,22 @@ export class SessionController {
     const scene = this.savedScenes[index];
     if (!scene) return;
     this.preferences = normalizePreferences(scene.preferences);
+    if (scene.plan?.responseType === 'idle' && scene.baseLight) {
+      // A basic-light snapshot includes its color, brightness and power. Restore
+      // these before display, so an off snapshot never passes through an on frame.
+      this.cancel();
+      this.fallback = null;
+      this.phase = 'preview';
+      this.source = 'preview';
+      this.baseLight = normalizeBaseLight(scene.baseLight);
+      this.lightOn = scene.lightOn !== false;
+      this.stableState = 'idle';
+      this.stablePlan = normalizePlan(scene.plan);
+      this.display(this.stablePlan);
+      return;
+    }
+    // Older snapshots have no basic-light metadata; expressive previews retain
+    // their existing behavior and the session's current resting settings.
     this.preview(scene.plan, { replacePalette:false });
   }
   recordFeedback(rating, note = '') {

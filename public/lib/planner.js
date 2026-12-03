@@ -1,6 +1,7 @@
 import { CATALOG, RESPONSE_TYPES, MOTION_PRIMITIVES, NEXT_STATES, EXPRESSIONS, SCENE_RESPONSE_TYPES, SCENE_DURATION_LIMITS, createPlan } from './catalog.js';
 import { COMPOSITION_SCHEMA, normalizeComposition, validateComposition } from './composition.js';
 import { PALETTE_FAMILIES, PALETTE_VARIANTS, NAMED_COLOR_FAMILIES, isPaletteAllowed, isSemanticMixedPalette, resolvePaletteFamily, replacementPalette } from './palettes.js';
+import { parseLampControl } from './lamp-controls.js';
 
 export const PLAN_LIMITS = Object.freeze({
   colorCount: [1, 4], intensity: [0, 1], energy: [0, 1], speed: [0.05, 2], amplitude: [0, 1],
@@ -275,6 +276,7 @@ export function planLocal(input, context = {}) {
   };
   if (!sourceText) { understood = false; return make('clarify'); }
   if (!text) { understood = false; return make('everyday'); }
+  if (parseLampControl(sourceText)?.power === 'off') { priority = true; return make('farewell', keep); }
 
   // Explicit boundaries precede emotional words, invitations, and all remote interpretation.
   const doNotLeave = /\b(?:don['’]t|do not|never) leave me alone\b|\bi (?:don['’]t|do not) want to be alone\b|别让我.{0,5}一个人|不要让我.{0,5}一个人|혼자.{0,4}두지\s*마/gi;
@@ -360,7 +362,8 @@ export function planLocal(input, context = {}) {
   if (doNotLeave.test(text) || /陪我|陪陪我|一起待|跟我待|\b(stay with me|keep me company|sit with me|be with me|continue (?:with me|keeping me company))\b|같이.{0,8}(있|머물)|곁에.{0,5}있/i.test(invitationText)) { priority = true; return make('rest', { loop: true, nextState: 'accompany' }); }
   if (/^(你好|您好|嗨|哈喽|我回来了|我回来啦|回来啦|hey|hi|hello|i['’]?m home|i am home|i['’]?m back|i am back|안녕|안녕하세요|나 왔어|다녀왔어)[!！。.\s]*$/i.test(text)) { priority = true; return make('greet'); }
   if (/谢谢|謝謝|感谢|感謝|\b(thanks|thank you|thank u)\b|고마워|고맙|감사/i.test(text)) { priority = true; return make('receive_thanks', { ...keep, nextState: stableReturn(context) }); }
-  if (/(?:晚安|再见|再見|拜拜|\b(?:good ?night|goodbye|bye|see you)\b|잘\s*자|안녕히|잘\s*있어)(?:[，,\s]*(?:Dino|迪诺|lamp|램프))?[。.!！?？\s]*$/i.test(text) && !/(?:说|說|道).{0,3}(?:再见|再見)|\bsay(?:ing)?\s+(?:a\s+)?goodbye/i.test(text)) { priority = true; return make('farewell', keep); }
+  // Farewell is a power action, so a quoted, negated or past goodbye must not
+  // bypass the stricter direct-control interpretation above.
   if (/等.{0,5}(我|一下)|我还没说完|让我说完|\b(wait (?:for me|a (?:second|moment))|let me finish|i['’]?m not done)\b|잠깐만|기다려|아직.{0,4}안\s*끝/i.test(text)) { priority = true; return make('wait', keep); }
 
   // Yes/no is limited to a visible palette or this lamp's explicit capabilities.

@@ -10,6 +10,7 @@ const input = $('question');
 const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
 let hardware = null;
 let lightDark = false;
+let voicePhase = 'off';
 let coverIdle = true, coverVoice = false;
 function updateCover(frame) {
   // The original pastel cover is page decoration. The matrix and USB still
@@ -40,7 +41,16 @@ renderer.setReducedMotion(motionQuery.matches);
 motionQuery.addEventListener('change', e => renderer.setReducedMotion(e.matches));
 let refreshResearch = () => {}, aiAvailable = false;
 function update(state) {
-  coverIdle = state.phase === 'idle' && state.plan.responseType === 'idle' && state.plan.motionPrimitive === 'hold';
+  coverIdle = state.lightOn && state.baseLight.color === 'white' && state.baseLight.brightness === 1
+    && state.phase === 'idle' && state.plan.responseType === 'idle' && state.plan.motionPrimitive === 'hold';
+  document.body.classList.toggle('lamp-is-off', !state.lightOn);
+  $('base-color').value = state.baseLight.color;
+  $('base-brightness').value = String(Math.round(state.baseLight.brightness * 100));
+  $('base-brightness-value').textContent = `${Math.round(state.baseLight.brightness * 100)}%`;
+  $('base-power').textContent = state.lightOn ? 'Turn light off' : 'Turn light on';
+  $('base-power').setAttribute('aria-pressed', String(state.lightOn));
+  $('base-status').textContent = state.poweringOff ? 'Closing this moment…' : state.lightOn
+    ? 'Responses return to your basic light.' : 'Light off · Say “Hi” or “Hi Dino” while voice is on to return.';
   document.body.classList.toggle('cover-paused', state.paused);
   updateCover(renderer.frame);
   $('welcome').hidden = Boolean(state.lastText);
@@ -55,7 +65,7 @@ function update(state) {
   $('retry').textContent = state.mode === 'ai' ? 'Retry AI' : 'Try again';
   $('privacy').textContent = state.mode === 'ai' ? 'Text you share is sent to OpenAI. No saved conversation.' : 'Local light demo. No saved conversation.';
   const descriptions = { received:'Moment received.', processing:'Connecting this moment to light.', responding:'The light is responding.', error:'Connection interrupted. Retry is available; local demo will respond.', waiting:'There is room for another thought.', idle:'Light is ready.', preview:'Previewing a light study.' };
-  $('live-status').textContent = descriptions[state.phase] || 'Light is ready.';
+  $('live-status').textContent = !state.lightOn ? 'Light is off. Voice wake remains available while voice is on.' : descriptions[state.phase] || 'Light is ready.';
   refreshResearch(state);
   hardware?.emit();
 }
@@ -77,6 +87,8 @@ controller.emit();
 function count() { $('counter').textContent = `${input.value.length} / 2000`; }
 const speech = setupDinoVoice({
   onState:state => {
+    if (state.phase === 'listening' && voicePhase !== 'listening') controller.wake({ greet:false });
+    voicePhase = state.phase;
     coverVoice = ['starting','listening','finishing'].includes(state.phase);
     renderer.setVoiceInput({active:coverVoice, level:state.level});
     updateCover(renderer.frame);
@@ -97,6 +109,10 @@ input.addEventListener('keydown',event => { if (event.key === 'Enter' && !event.
 for (const example of document.querySelectorAll('[data-example]')) example.addEventListener('click', () => { speech?.cancel(); input.value=example.dataset.example; count(); input.focus({preventScroll:true}); });
 $('clear').addEventListener('click', () => { speech?.off(); controller.reset(); $('view').value='diffusion'; renderer.setGrid(false); $('workshop-note').value=''; input.value=''; count(); input.focus({preventScroll:true}); });
 $('motion').addEventListener('click', () => controller.setPaused(!controller.paused));
+const controlBase = control => { speech?.cancel(); controller.controlLamp(control); };
+$('base-color').addEventListener('change', () => controlBase({color:$('base-color').value}));
+$('base-brightness').addEventListener('input', () => controlBase({brightness:Number($('base-brightness').value)/100}));
+$('base-power').addEventListener('click', () => controlBase({power:controller.lightOn ? 'off' : 'on'}));
 $('retry').addEventListener('click', () => { speech?.cancel(); if (controller.lastText) void controller.submit(controller.lastText,{retry:true}); });
 // Follow the visible phone viewport without interfering with accessibility zoom.
 const phone = matchMedia('(max-width: 600px)');

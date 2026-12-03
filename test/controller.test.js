@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { SessionController } from '../public/lib/controller.js';
 import { createPlan } from '../public/lib/catalog.js';
 import { PALETTE_FAMILIES, colorGroup, selectPalette } from '../public/lib/palettes.js';
+import { BASE_LIGHT_COLORS } from '../public/lib/lamp-controls.js';
 class Renderer {
   constructor() { this.elapsed = 0; this.calls = []; }
   setPlan(plan, { colors, accentColors, avoidedColors, preserveProgress = false } = {}) {
@@ -18,6 +19,14 @@ function session(requestPlan = async () => ({plan:createPlan('setback'),mode:'ai
   const renderer = new Renderer();
   const controller = new SessionController({ renderer, requestPlan, mode });
   return {renderer,controller};
+}
+function assertBase(c,r,color,brightness=1) {
+  assert.deepEqual(c.baseLight,{color,brightness});
+  assert.equal(c.plan.responseType,'idle');
+  assert.equal(c.plan.paletteFamily,'neutral_gray','base RGB is rendering data, not an emotional palette family');
+  assert.deepEqual(r.colors,[BASE_LIGHT_COLORS[color]]);
+  assert.deepEqual(c.rendering.idleColor,BASE_LIGHT_COLORS[color]);
+  assert.equal(c.rendering.idleBrightness,brightness);
 }
 test('acknowledgement is not agreement; local paths skip fake processing', async () => {
   let requests=0;
@@ -105,7 +114,7 @@ test('repair respects scaled motion when returning to company and changing mode'
   c.setMode('ai'); assert.equal(c.plan.speed,speed);
 });
 
-test('color repair replaces a kept palette through closure; a later AI emotion uses its catalog palette', async () => {
+test('color corrections retain motion and hue preferences while daily colors become a separate baseline', async () => {
   let requests=0;
   const {controller:c,renderer:r}=session(async()=>{requests++; return {plan:createPlan('celebrate'),mode:'ai',source:'ai'};},'ai');
   const original=r.colors.map(color=>[...color]);
@@ -118,83 +127,90 @@ test('color repair replaces a kept palette through closure; a later AI emotion u
   const rejected=[...c.preferences.rejectedPalettes];
   r.finish(); assert.ok(!rejected.includes(c.plan.paletteFamily));
   await c.submit('不要蓝色改成粉色，慢一点');
-  assert.equal(c.plan.responseType,'repair');
+  assertBase(c,r,'pink');
   assert.ok(c.preferences.speedScale<1);
-  assert.ok(r.colors.every(color=>colorGroup(color)==='pink'));
-  const kept=c.plan.paletteFamily;
-  r.finish();
-  assert.equal(c.plan.paletteFamily,kept);
-  assert.equal(c.preferences.lockedPalette,null,'a requested color is not implicitly kept');
+  assert.ok(c.preferences.avoidedColors.includes('blue'),'a combined daily-color instruction retains the explicit hue ban');
+  assert.equal(c.preferences.lockedPalette,null,'a daily color never locks an emotional composition');
   await c.submit('谢谢'); r.finish();
-  assert.equal(c.plan.responseType,'receive_thanks'); assert.equal(c.plan.paletteFamily,kept);
-  r.finish(); assert.equal(c.plan.paletteFamily,kept);
+  assert.equal(c.plan.responseType,'receive_thanks');
+  r.finish(); assertBase(c,r,'pink');
+  const speedScale=c.preferences.speedScale;
   await c.submit('慢一点');
-  assert.equal(c.plan.responseType,'repair'); assert.equal(c.plan.paletteFamily,kept);
-  assert.ok(r.colors.every(color=>colorGroup(color)==='pink'));
-  r.finish(); assert.equal(c.plan.paletteFamily,kept);
+  assert.equal(c.plan.responseType,'repair');
+  assert.ok(c.preferences.speedScale<speedScale);
+  assert.deepEqual(c.baseLight,{color:'pink',brightness:1});
+  r.finish();
   await c.submit('今天很开心'); r.finish();
   assert.equal(requests,1,'explicit color commands skip the AI, later emotional sharing uses it');
   assert.equal(c.plan.responseType,'celebrate');
   assert.equal(c.plan.paletteFamily,'apricot_rose');
   assert.equal(c.preferences.lockedPalette,null);
   assert.deepEqual(r.colors,selectPalette(c.plan,c.preferences));
-  r.finish(); assert.equal(c.plan.responseType,'idle'); assert.deepEqual(r.colors,[[255,255,255]]);
-  c.reset(); assert.deepEqual(c.preferences.rejectedPalettes,[]); assert.equal(c.preferences.lockedPalette,null);
+  r.finish(); assertBase(c,r,'pink');
+  c.reset(); assert.deepEqual(c.preferences.rejectedPalettes,[]); assert.equal(c.preferences.lockedPalette,null); assertBase(c,r,'white');
 });
 
-test('a requested demo color survives settling and small follow-ups, then yields to a new emotional response', async () => {
+test('a requested base color and brightness survive follow-ups, yield during a scene, and return afterward', async () => {
   const {controller:c,renderer:r}=session();
   await c.submit('想要蓝色');
-  assert.equal(c.plan.responseType,'repair'); assert.equal(c.plan.paletteFamily,'named_blue');
+  assertBase(c,r,'blue');
   assert.equal(c.preferences.lockedPalette,null);
-  r.finish(); assert.equal(c.phase,'idle'); assert.equal(c.plan.paletteFamily,'named_blue');
-  assert.ok(r.colors.every(color=>colorGroup(color)==='blue'));
+  await c.submit('亮度50%');
+  assertBase(c,r,'blue',.5);
   await c.submit('慢一点');
-  assert.equal(c.plan.responseType,'repair'); assert.equal(c.plan.paletteFamily,'named_blue');
-  r.finish(); assert.equal(c.plan.paletteFamily,'named_blue');
+  assert.equal(c.plan.responseType,'repair'); assert.ok(c.preferences.speedScale<1);
+  r.finish(); assert.deepEqual(c.baseLight,{color:'blue',brightness:.5});
   await c.submit('谢谢'); r.finish();
-  assert.equal(c.plan.responseType,'receive_thanks'); assert.equal(c.plan.paletteFamily,'named_blue');
-  r.finish(); assert.equal(c.plan.paletteFamily,'named_blue');
+  assert.equal(c.plan.responseType,'receive_thanks');
+  r.finish(); assert.deepEqual(c.baseLight,{color:'blue',brightness:.5});
   await c.submit('我很开心'); r.finish();
   assert.equal(c.plan.responseType,'celebrate'); assert.equal(c.plan.paletteFamily,'apricot_rose');
   assert.equal(c.preferences.lockedPalette,null);
   assert.deepEqual(r.colors,selectPalette(c.plan,c.preferences));
-  r.finish(); assert.equal(c.phase,'idle'); assert.equal(c.plan.responseType,'idle'); assert.deepEqual(r.colors,[[255,255,255]]);
+  assert.equal(c.rendering.idleBrightness,undefined,'base dimming never recolors or dims the expressive composition');
+  r.finish(); assert.equal(c.phase,'idle'); assertBase(c,r,'blue',.5);
 });
 
-test('only explicit keep carries a requested color into new emotions; another named color releases it', async () => {
+test('keeping a basic color leaves scenes free while a research palette lock remains explicitly reproducible', async () => {
   const {controller:c,renderer:r}=session();
-  await c.submit('想要蓝色'); r.finish();
+  await c.submit('想要蓝色');
   assert.equal(c.preferences.lockedPalette,null);
-  await c.submit('保持这个颜色'); r.finish(); r.finish();
+  await c.submit('保持这个颜色');
+  assertBase(c,r,'blue');
+  assert.equal(c.preferences.lockedPalette,null,'keeping an idle baseline does not create an emotional palette lock');
+  await c.submit('我很开心'); r.finish();
+  assert.equal(c.plan.responseType,'celebrate'); assert.equal(c.plan.paletteFamily,'apricot_rose');
+  r.finish(); assertBase(c,r,'blue');
+  c.preview(createPlan('celebrate',{paletteFamily:'named_blue'}));
+  await c.submit('保持这个颜色'); r.finish();
   assert.equal(c.preferences.lockedPalette.paletteFamily,'named_blue');
   await c.submit('我很开心'); r.finish();
   assert.equal(c.plan.responseType,'celebrate'); assert.equal(c.plan.paletteFamily,'named_blue');
   assert.ok(r.colors.every(color=>colorGroup(color)==='blue'));
-  r.finish(); assert.equal(c.plan.responseType,'idle'); assert.equal(c.preferences.lockedPalette.paletteFamily,'named_blue');
+  r.finish(); assertBase(c,r,'blue'); assert.equal(c.preferences.lockedPalette.paletteFamily,'named_blue');
   await c.submit('换成粉色');
-  assert.equal(c.plan.responseType,'repair'); assert.equal(c.plan.paletteFamily,'named_pink');
+  assertBase(c,r,'pink');
   assert.equal(c.preferences.lockedPalette,null,'a new named request releases the previous explicit lock');
-  r.finish(); assert.equal(c.plan.paletteFamily,'named_pink');
   await c.submit('我很开心'); r.finish();
   assert.equal(c.plan.responseType,'celebrate'); assert.equal(c.plan.paletteFamily,'apricot_rose');
-  r.finish(); assert.equal(c.plan.responseType,'idle'); assert.deepEqual(r.colors,[[255,255,255]]);
+  r.finish(); assertBase(c,r,'pink');
 });
 
-test('latest color correction aborts an older AI response before it can restore old colors', async () => {
-  const d=deferred(); const {controller:c,renderer:r}=session(()=>d.promise,'ai');
+test('latest basic color aborts an older AI response before it can overwrite the selected baseline', async () => {
+  const d=deferred(); let aborted;
+  const {controller:c,renderer:r}=session((_,signal)=>{aborted=signal;return d.promise;},'ai');
   const previous=c.submit('今天过得怎么样呢'); r.finish();
   await c.submit('换成蓝色');
-  assert.ok(r.colors.every(color=>colorGroup(color)==='blue'));
-  d.resolve({plan:createPlan('setback',{paletteFamily:'rose_lavender'}),source:'ai',mode:'ai'}); await previous;
-  assert.ok(r.colors.every(color=>colorGroup(color)==='blue'));
-  assert.equal(c.plan.responseType,'repair');
+  assertBase(c,r,'blue'); assert.equal(aborted.aborted,true);
+  d.resolve({plan:createPlan('setback',{paletteFamily:'rose_lavender'}),source:'ai',mode:'ai'});
+  assert.equal(await previous,false,'a superseded network result is rejected');
+  assertBase(c,r,'blue');
 });
 
 test('manual color preview replaces an old lock while restoring a saved scene preserves its preferences', async () => {
   const {controller:c,renderer:r}=session();
-  await c.submit('换成蓝色'); r.finish();
-  await c.submit('保持这个颜色'); r.finish(); r.finish();
+  c.preview(createPlan('celebrate',{paletteFamily:'named_blue'}));
+  await c.submit('保持这个颜色'); r.finish();
   assert.equal(c.preferences.lockedPalette.paletteFamily,'named_blue');
   c.saveScene();
   const savedPreferences=structuredClone(c.preferences);
@@ -315,8 +331,8 @@ test('quiet celebration also returns to the white basic lamp', async () => {
   assert.deepEqual(r.accentColors,[]);
 });
 
-test('stop, a direct color repair, and a new receipt each replace an ambient tail and reject its stale completion', async () => {
-  for(const intro of ['今天很开心','今天去散步了。','今天好难过','明天发表，好紧张'])for(const [nextText,expectedType] of [['停','withdraw'],['换成蓝色','repair'],['明天发表，好紧张啊','acknowledge']]) {
+test('stop, a direct base color, and a new receipt each replace an ambient tail and reject its stale completion', async () => {
+  for(const intro of ['今天很开心','今天去散步了。','今天好难过','明天发表，好紧张'])for(const [nextText,expectedType] of [['停','withdraw'],['换成蓝色','idle'],['明天发表，好紧张啊','acknowledge']]) {
     const {controller:c,renderer:r}=session();
     await c.submit(intro); r.finish();
     const completedIntro=c.plan;
@@ -327,8 +343,8 @@ test('stop, a direct color repair, and a new receipt each replace an ambient tai
     assert.equal(r.elapsed,0,'a new command starts its own light instead of continuing the former tail clock');
     r.onComplete(completedIntro);
     assert.equal(c.plan.responseType,expectedType,'a stale completion cannot restore a cancelled tail');
-    if(expectedType==='repair') {
-      assert.ok(r.colors.every(color=>colorGroup(color)==='blue'));
+    if(expectedType==='idle') {
+      assertBase(c,r,'blue');
       assert.deepEqual(r.accentColors,[]);
     }
     if(expectedType==='withdraw') { r.finish(); assert.equal(c.stablePlan.motionPrimitive,'hold'); }
@@ -396,7 +412,7 @@ test('keeping a semantic palette retains its actual colors with exclusions acros
   assert.deepEqual(r.colors,previous,'an explicit keep freezes the semantic pair too');
   await c.submit('换成蓝色');
   assert.equal(c.preferences.lockedPalette,null);
-  assert.ok(r.colors.every(color=>colorGroup(color)==='blue'));
+  assertBase(c,r,'blue');
   c.restoreScene(0);
   assert.deepEqual(r.colors,previous);
   assert.ok(c.preferences.avoidedColors.includes('blue'));

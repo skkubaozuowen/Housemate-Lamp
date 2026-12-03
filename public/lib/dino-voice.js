@@ -7,11 +7,23 @@ const clip = (text, limit) => {
   return /[\uD800-\uDBFF]$/.test(value) ? value.slice(0, -1) : value;
 };
 const separators = /^[\s,，.。!！?？~～:：;；—-]+/u;
-// A greeting at the beginning of an utterance, never a substring of a narrative.
+const namedWake = /^(?:hi|hey|hello|嗨|嘿|哈[喽囉啰罗]|你好|하이|헤이|안녕)[\s,，~～.!！-]*(?:dino|迪[诺諾]|戴[诺諾]|蒂[诺諾]|디노)(?=$|[\s,，.。!！?？~～:：;；—-]|[\u4e00-\u9fff\uac00-\ud7af])/iu;
+const shortWake = /(?:^|[^\p{L}\p{N}_])hi(?=$|[^\p{L}\p{N}_])(?:[\s,，~～.!！-]*(?:dino|迪[诺諾]|戴[诺諾]|蒂[诺諾]|디노)(?=$|[\s,，.。!！?？~～:：;；—-]|[\u4e00-\u9fff\uac00-\ud7af]))?/iu;
+const leadingHi = /^hi(?=$|[^\p{L}\p{N}_])/iu;
+const leadingName = /^(?:dino|迪[诺諾]|戴[诺諾]|蒂[诺諾]|디노)(?=$|[\s,，.。!！?？~～:：;；—-]|[\u4e00-\u9fff\uac00-\ud7af])/iu;
+function stripOpeningWake(value, { nameOnly = false } = {}) {
+  let rest = value, match;
+  while ((match = namedWake.exec(rest) || leadingHi.exec(rest) || (nameOnly && leadingName.exec(rest)))) {
+    rest = rest.slice(match[0].length).replace(separators, '');
+  }
+  return rest;
+}
+// Standby accepts the independent word Hi anywhere, without matching this/high.
+// Legacy named greetings keep their original prefix form. Pre-wake chatter is discarded.
 export function extractWake(text) {
   const value = String(text || '').trim();
-  const match = /^(?:hi|hey|hello|嗨|嘿|哈[喽囉啰罗]|你好|하이|헤이|안녕)[\s,，~～.!！-]*(?:dino|迪[诺諾]|戴[诺諾]|蒂[诺諾]|디노)(?=$|[\s,，.。!！?？~～:：;；—-]|[\u4e00-\u9fff\uac00-\ud7af])/iu.exec(value);
-  return match ? { matched:true, text:value.slice(match[0].length).replace(separators, '') } : { matched:false, text:value };
+  const match = namedWake.exec(value) || shortWake.exec(value);
+  return match ? { matched:true, text:stripOpeningWake(value.slice(match.index + match[0].length).replace(separators, '')) } : { matched:false, text:value };
 }
 
 /** One explicit, visible browser voice session. No audio is recorded or stored here. */
@@ -23,7 +35,7 @@ export class DinoVoice {
     this.jobs = new Set(); this.tickJob = null; this.finalJob = null; this.restartJob = null;
     this.destroyed = false; this.lastVoiceAt = null; this.turnStartedAt = null;
     this.state = { enabled:false, phase:'off', transcript:'', level:0, silenceRemaining:null,
-      language:'zh-CN', message:'Auto-sends after 2 seconds of silence. Say “Hi Dino” to speak again while voice is on.' };
+      language:'zh-CN', message:'Auto-sends after 2 seconds of silence. Say “Hi” or “Hi Dino” to speak again while voice is on.' };
     this.emit();
   }
   get supported() { return typeof this.recognitionFactory === 'function' && Boolean(this.meter) && this.meter.supported !== false; }
@@ -79,13 +91,13 @@ export class DinoVoice {
     this.emit({ level:clamp(level) });
   }
   join(parts, language = this.state.language) { return parts.filter(Boolean).join(language === 'zh-CN' ? '' : ' ').trim(); }
-  startRecognition(base = '') {
+  startRecognition(base = '', { wakeCarry = false } = {}) {
     if (!this.enabled || !['listening','standby'].includes(this.state.phase) || this.recognition) return;
     const generation = this.generation;
     let native;
     try { native = this.recognitionFactory(); } catch { this.audioFailure('Speech recognition could not start. Try voice again, or type below.'); return; }
     const recognitionLanguage = this.state.phase === 'standby' ? 'en-US' : this.state.language;
-    const track = { native, generation, base, skip:0, stripWake:false, startedAt:this.now(), interims:[], language:recognitionLanguage };
+    const track = { native, generation, base, skip:0, stripWake:false, wakeCarry, startedAt:this.now(), interims:[], language:recognitionLanguage };
     this.recognition = track;
     const current = () => this.recognition === track && this.generation === generation && this.enabled;
     // An English wake recognizer avoids zh-CN hearing “Hi Dino” as “海底捞”.
@@ -114,7 +126,9 @@ export class DinoVoice {
             if (remainder) this.lastVoiceAt = this.now();
             this.emit({transcript:remainder});
             this.restartJob = this.later(() => {
-              if (this.generation === generation && this.turn === turn && this.state.phase === 'listening') this.startRecognition(remainder);
+              // Hi may wake before Dino is recognized. Drop a carried address at
+              // the beginning of the new language's cumulative transcript only.
+              if (this.generation === generation && this.turn === turn && this.state.phase === 'listening') this.startRecognition(remainder, {wakeCarry:!remainder});
             }, 150);
             return;
           }
@@ -126,6 +140,7 @@ export class DinoVoice {
       let heard = this.join(segments.slice(track.skip));
       // Revisions of the wake utterance reuse its anchor; the greeting is never submitted.
       if (track.stripWake) { const wake = extractWake(heard); heard = wake.matched ? wake.text : ''; }
+      else if (track.wakeCarry) heard = stripOpeningWake(heard, {nameOnly:true});
       const text = clip(this.join([track.base, heard]), this.maxLength);
       const changingInterim = Array.from(event.results || []).some((result, index) => index >= track.skip && !result.isFinal && segments[index] !== track.interims[index]);
       track.interims = Array.from(event.results || [], (result, index) => result.isFinal ? null : segments[index]);
@@ -158,7 +173,7 @@ export class DinoVoice {
       if (this.retryCount > 8) { this.audioFailure('The browser keeps ending speech recognition. Turn voice on again, or type below.'); return; }
       const pendingText = this.state.phase === 'listening' ? this.state.transcript : '';
       this.restartJob = this.later(() => {
-        if (this.generation === generation) this.startRecognition(pendingText);
+        if (this.generation === generation) this.startRecognition(pendingText, {wakeCarry:track.wakeCarry && !pendingText});
       }, Math.min(2000, 250 * 2 ** (this.retryCount - 1)));
     };
     try { native.start(); } catch { if (current()) this.audioFailure('Speech recognition could not start. Turn voice on again, or type below.'); }
@@ -169,7 +184,7 @@ export class DinoVoice {
     this.clearJobs();
     if (!send) {
       this.turn++; this.detach(); this.lastVoiceAt = null;
-      this.emit({ phase:'standby', transcript:'', level:0, silenceRemaining:null, message:'Voice is on. Say “Hi Dino” to talk again.' });
+      this.emit({ phase:'standby', transcript:'', level:0, silenceRemaining:null, message:'Voice is on. Say “Hi” or “Hi Dino” to talk again.' });
       this.startRecognition(); return;
     }
     if (this.state.phase === 'finishing') { this.commit(); return; }
@@ -189,7 +204,7 @@ export class DinoVoice {
     try { result = this.onSubmit(text); } catch { result = Promise.reject(new Error('Submission failed')); }
     void Promise.resolve(result).then(() => {
       if (generation !== this.generation || turn !== this.turn || !this.enabled) return;
-      this.emit({ phase:'standby', transcript:'', silenceRemaining:null, message:'Voice is on. Say “Hi Dino” to talk again.' });
+      this.emit({ phase:'standby', transcript:'', silenceRemaining:null, message:'Voice is on. Say “Hi” or “Hi Dino” to talk again.' });
       this.startRecognition();
     }, () => {
       if (generation === this.generation && turn === this.turn) this.audioFailure('Your words could not be shared. Please try again, or type below.');
@@ -231,7 +246,7 @@ export function setupDinoVoice({ document:doc = globalThis.document, window:win 
     button.setAttribute('aria-pressed', String(state.enabled));
     button.setAttribute('aria-label', state.enabled ? 'Talk to Dino now' : 'Start Dino voice');
     $('dino-controls').hidden = !state.enabled;
-    put('dino-wake-status', state.phase === 'standby' ? 'Mic on · Say “Hi Dino”, then speak when the blue glow appears' : state.phase === 'sending' ? 'Voice on · Preparing light' : 'Mic on · Listening to you');
+    put('dino-wake-status', state.phase === 'standby' ? 'Mic on · Say “Hi” or “Hi Dino”, then speak when the blue glow appears' : state.phase === 'sending' ? 'Voice on · Preparing light' : 'Mic on · Listening to you');
     $('dino-listen').disabled = state.phase !== 'standby';
     $('dino-send').disabled = state.phase !== 'listening' || !state.transcript.trim();
     $('dino-cancel').disabled = state.phase === 'sending';

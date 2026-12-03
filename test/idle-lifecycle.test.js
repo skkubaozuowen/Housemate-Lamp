@@ -53,7 +53,7 @@ test('the basic lamp starts white and all eleven expressions return to white onc
   }
 });
 
-test('B04 and B05 each play once and return promptly to the white lamp', () => {
+test('B04 returns to the basic lamp; B05 turns only the light off after one short closure', () => {
   for (const type of ['clarify','farewell']) {
     const {controller:c,renderer:r} = session();
     c.respond(createPlan(type));
@@ -63,6 +63,8 @@ test('B04 and B05 each play once and return promptly to the white lamp', () => {
     assert.equal(c.plan.responseType,'idle');
     assert.equal(c.plan.transitionMs,450);
     assert.deepEqual(r.rendering.colors,[[255,255,255]]);
+    assert.equal(c.lightOn,type !== 'farewell');
+    assert.equal(r.rendering.idleBrightness,type === 'farewell' ? 0 : 1);
   }
 });
 

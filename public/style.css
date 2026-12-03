@@ -39,3 +39,15 @@ body.light-dark .examples button:hover{background:#ffffff24}
 body.light-dark #open-research{border-left-color:#ffffff66}
 body.light-dark .header-actions button:focus-visible,body.light-dark .brand:focus-visible,body.light-dark #open-research:focus-visible{outline-color:#e3cfff}
 body.light-dark #dino-transcript:empty::before{color:#ded7e9}
+.base-light-controls{margin:0 0 8px;border:1px solid #ffffffa6;border-radius:15px;background:#ffffff69;padding:0 13px;color:#695573;backdrop-filter:blur(18px)}
+.base-light-controls summary{display:list-item;padding:11px 1px;min-height:38px;font-size:11px}
+.base-light-fields{display:grid;grid-template-columns:1fr 1fr auto;align-items:end;gap:12px;padding:3px 0 4px}
+.base-light-fields label{display:flex;flex-wrap:wrap;gap:6px;font-size:10px;min-width:0}
+.base-light-fields select{width:100%;min-height:38px;border:1px solid #ddd2e3;border-radius:8px;padding:8px;background:#fff9;color:#574361;font-size:11px}
+.base-light-fields input{width:100%;min-height:38px;accent-color:#9678ac;margin:0}
+.base-light-fields output{margin-left:auto;font-variant-numeric:tabular-nums}
+#base-power{border:1px solid #ddd2e3;border-radius:20px;background:#fff9;color:#574361;min-height:38px;padding:8px 12px;font-size:10px}
+#base-status{font-size:9px;line-height:1.6;margin:7px 0 10px}
+body.light-dark .base-light-controls{color:#eee9f6;background:#18122078;border-color:#ffffff55}
+body.light-dark .base-light-fields select,body.light-dark #base-power{background:#ffffffed;color:#574361}
+@media(max-width:600px){.base-light-fields{grid-template-columns:1fr 1fr;gap:10px}.base-light-controls summary{min-height:40px}#base-power{grid-column:1/-1;min-height:40px}.base-light-controls{max-height:40dvh;overflow:auto}}

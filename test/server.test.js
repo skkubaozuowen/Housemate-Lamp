@@ -32,7 +32,7 @@ test('config exposes only availability and missing-key path is explicit, fully u
 
 test('Dino browser modules are served by the static allowlist without exposing server files', async t => {
   const { origin } = await fixture(t, { keyProvider:async () => '' });
-  for (const name of ['speech','dino-voice','voice-audio']) {
+  for (const name of ['speech','dino-voice','voice-audio','lamp-controls']) {
     const response = await fetch(`${origin}/lib/${name}.js`);
     assert.equal(response.status, 200, name);
     assert.match(response.headers.get('content-type'), /^text\/javascript; charset=utf-8$/);

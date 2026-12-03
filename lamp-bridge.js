@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 export const FRAME_BYTES = 16 * 16 * 3;
 const DEFAULT_MAPPING = { serpentine:true, rotation:0, mirrorX:false };
+// The matrix has a confirmed separate 5 V / 10 A supply. Keep a modest
+// operating level and honor any lower limit reported by older firmware.
+const DEFAULT_BRIGHTNESS = 10, MAX_BRIGHTNESS = 12;
 export class LampError extends Error {
   constructor(message, status = 503) { super(message); this.status = status; }
 }
@@ -100,7 +103,7 @@ export class LampService {
     this.enabled = enabled; this.scanPorts = scanPorts; this.transportFactory = transportFactory;
     this.commandTimeout = commandTimeout; this.leaseMs = leaseMs; this.now = now;
     this.ports = []; this.transport = null; this.token = null; this.connecting = false; this.claimBusy = false; this.control = false;
-    this.connected = false; this.ready = false; this.frameBusy = false; this.port = null; this.maxBrightness = 3; this.brightness = 3;
+    this.connected = false; this.ready = false; this.frameBusy = false; this.port = null; this.maxBrightness = MAX_BRIGHTNESS; this.brightness = DEFAULT_BRIGHTNESS;
     this.mapping = { ...DEFAULT_MAPPING }; this.frameCount = 0; this.lastAckAt = null; this.error = null;
     this.sequence = 0; this.lines = ''; this.pending = null; this.generation = 0; this.lastLeaseAt = 0;
     this.lastFrame = null; this.testColor = null; this.lastPingAt = 0;
@@ -166,7 +169,7 @@ export class LampService {
       const line = this.lines.slice(0, end).trim(); this.lines = this.lines.slice(end + 1);
       const ready = /^HML READY 1 256 6 (\d{1,3})$/.exec(line);
       if (ready && Number(ready[1]) >= 1 && Number(ready[1]) <= 255) {
-        this.maxBrightness = Math.min(3, Number(ready[1])); this.brightness = Math.min(this.brightness, this.maxBrightness); this.ready = true;
+        this.maxBrightness = Math.min(MAX_BRIGHTNESS, Number(ready[1])); this.brightness = Math.min(this.brightness, this.maxBrightness); this.ready = true;
       }
       const reply = /^(ACK|NAK) (\d{1,3})(?: (\w+))?$/.exec(line);
       if (reply && this.pending && Number(reply[2]) === this.pending.sequence) {

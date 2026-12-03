@@ -1,8 +1,8 @@
 #include <Adafruit_NeoPixel.h>
 
-// Keep this cap conservative until the separate 5 V supply is identified.
+// Bounded for this prototype's separately powered 5 V / 10 A setup.
 #ifndef HOUSEMATE_MAX_BRIGHTNESS
-#define HOUSEMATE_MAX_BRIGHTNESS 3
+#define HOUSEMATE_MAX_BRIGHTNESS 12
 #endif
 #if HOUSEMATE_MAX_BRIGHTNESS < 0 || HOUSEMATE_MAX_BRIGHTNESS > 255
 #error "HOUSEMATE_MAX_BRIGHTNESS must be between 0 and 255."

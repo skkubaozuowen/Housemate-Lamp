@@ -117,9 +117,38 @@ test('a transport constructor failure clears ownership so a later connection can
   assert.equal((await service.connect(PORT)).connected, true);
 });
 
-test('a firmware brightness declaration can lower the safety cap but cannot raise it', async t => {
-  const {service} = await connected(t, {transport:new FakeTransport({cap:255})});
-  assert.equal(service.maxBrightness, 3); assert.equal(service.brightness, 3);
+test('the updated firmware uses brightness ten and permits adjustment only up to twelve', async t => {
+  const {service,transport,token} = await connected(t, {transport:new FakeTransport({cap:12})});
+  assert.equal(service.maxBrightness, 12); assert.equal(service.brightness, 10);
+  const original=frame(127);
+  await service.sendFrame(token,original);
+  assert.equal(transport.writes.at(-1).payload[0],10,'ordinary page frames use the brighter operating level');
+  await service.configure(token,{brightness:12,mapping:{serpentine:true,mirrorX:false,rotation:0}});
+  const sent=transport.writes.at(-1);
+  assert.equal(sent.command,'F'); assert.equal(sent.payload[0],12);
+  assert.deepEqual(sent.payload.subarray(1),original,'global brightness does not change the authored RGB frame');
+  const before=transport.writes.length;
+  await assert.rejects(service.configure(token,{brightness:13,mapping:{serpentine:true,mirrorX:false,rotation:0}}),error=>error.status===400);
+  assert.equal(transport.writes.length,before,'a setting above the supply-specific host limit sends no command');
+  assert.equal(service.brightness,12);
+});
+
+test('older firmware with a three-level cap still clamps every frame to three', async t => {
+  const {service,transport,token} = await connected(t, {transport:new FakeTransport({cap:3})});
+  assert.equal(service.maxBrightness,3); assert.equal(service.brightness,3);
+  await service.sendFrame(token,frame(127));
+  assert.equal(transport.writes.at(-1).payload[0],3,'an old board never receives the new operating brightness');
+  const before=transport.writes.length;
+  await assert.rejects(service.configure(token,{brightness:4,mapping:{serpentine:true,mirrorX:false,rotation:0}}),error=>error.status===400);
+  assert.equal(transport.writes.length,before); assert.equal(service.brightness,3);
+});
+
+test('a firmware declaration cannot raise brightness beyond the supply-specific host cap', async t => {
+  const {service,transport,token} = await connected(t, {transport:new FakeTransport({cap:255})});
+  assert.equal(service.maxBrightness,12); assert.equal(service.brightness,10);
+  const before=transport.writes.length;
+  await assert.rejects(service.configure(token,{brightness:255,mapping:{serpentine:true,mirrorX:false,rotation:0}}),error=>error.status===400);
+  assert.equal(transport.writes.length,before); assert.equal(service.brightness,10);
 });
 
 test('firmware READY without a hello acknowledgement cannot bypass the handshake', async t => {

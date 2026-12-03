@@ -116,11 +116,11 @@ test('a real pending HTTP plan carries the current field through receipt and thi
   assert.equal(c.phase, 'idle');
 });
 
-test('temporary color changes yield to the next joyful or difficult sharing without a persistent lock', async t => {
+test('basic color survives scene closure while the next joyful or difficult sharing uses its original palette', async t => {
   const { controller: c, renderer: r, requests } = await fixture(t, async (_url, options) => completed(sceneForText(textFromRequest(options))));
   await c.submit('想要蓝色');
-  assert.equal(c.plan.responseType, 'repair');
-  assert.equal(c.plan.paletteFamily, 'named_blue');
+  assert.equal(c.plan.responseType, 'idle');
+  assert.equal(c.baseLight.color, 'blue');
   assert.ok(r.colors.every(color => colorGroup(color) === 'blue'));
   assert.equal(c.preferences.lockedPalette, null);
   r.finish();
@@ -139,7 +139,7 @@ test('temporary color changes yield to the next joyful or difficult sharing with
     assert.equal(c.preferences.lockedPalette, null);
     r.finish();
     assert.equal(c.plan.responseType, 'idle');
-    assert.deepEqual(r.colors, [[255,255,255]]);
+    assert.deepEqual(r.colors, [[143,188,235]]);
   }
   assert.equal(requests(), 2, 'the direct hue request bypasses AI, both later scenes use the HTTP planner');
 });
